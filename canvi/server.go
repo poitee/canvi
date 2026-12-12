@@ -67,9 +67,14 @@ type ctx struct {
 	role  int
 }
 
+func reviewRole(g string) bool { return g == "writer" || g == "reviewer" }
+
 func role(m *Meta, login string) int {
 	if login == m.Owner {
 		return 5
+	}
+	if reviewRole(m.Grants[login]) {
+		return rank["view"]
 	}
 	r := rank[m.Grants[login]]
 	if r == 0 && m.Access == "tailnet" {
@@ -169,11 +174,26 @@ func (sv *Server) api(min int, h func(http.ResponseWriter, *http.Request, *ctx))
 
 func (sv *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	broker := sv.brokerRoutes()
 	mux.HandleFunc("GET /api/me", sv.api(0, func(w http.ResponseWriter, r *http.Request, c *ctx) {
 		ok(w, map[string]string{"login": c.login, "url": sv.url})
 	}))
 	mux.HandleFunc("GET /api/machines", sv.api(0, sv.machines.list))
 	mux.HandleFunc("POST /api/machines/heartbeat", sv.api(0, sv.machines.heartbeat))
+	mux.HandleFunc("GET /api/me/workflow", sv.api(0, sv.workflow))
+	mux.HandleFunc("POST /api/me/workflow", sv.api(0, sv.workflow))
+	mux.HandleFunc("GET /api/me/context", sv.api(0, sv.context))
+	mux.HandleFunc("PUT /api/me/context", sv.api(0, sv.context))
+	mux.HandleFunc("DELETE /api/me/context", sv.api(0, sv.context))
+	mux.HandleFunc("GET /api/me/handoff", sv.api(0, sv.handoff))
+	mux.HandleFunc("GET /api/me/impact", sv.api(0, sv.impact))
+	mux.HandleFunc("POST /api/a/{id}/inputs", sv.api(5, sv.linkInput))
+	mux.HandleFunc("DELETE /api/a/{id}/inputs", sv.api(5, sv.linkInput))
+	mux.HandleFunc("GET /api/me/journal", sv.api(0, sv.journal))
+	mux.HandleFunc("PUT /api/a/{id}/decisions/{rid}", sv.api(5, sv.decision))
+	mux.HandleFunc("DELETE /api/a/{id}/decisions/{rid}", sv.api(5, sv.decision))
+	mux.HandleFunc("GET /api/me/inbox", sv.api(0, sv.inbox))
+	mux.HandleFunc("PUT /api/me/brief", sv.api(0, sv.pin))
 	mux.HandleFunc("GET /api/a", sv.api(0, sv.list))
 	mux.HandleFunc("POST /api/a", sv.api(0, sv.create))
 	mux.HandleFunc("GET /api/a/{id}", sv.api(1, sv.get))
@@ -185,10 +205,28 @@ func (sv *Server) Handler() http.Handler {
 		}
 		ok(w, map[string]bool{"deleted": true})
 	}))
+	mux.HandleFunc("POST /api/a/{id}/delivery/{path...}", sv.api(4, sv.delivery))
+	mux.HandleFunc("POST /api/a/{id}/reviews", sv.api(5, sv.review))
+	mux.HandleFunc("GET /api/a/{id}/reviews/{rid}/wait", sv.api(1, sv.waitReview))
+	mux.HandleFunc("GET /api/a/{id}/reviews/{rid}/compare/{other}", sv.api(5, sv.compareReviews))
+	mux.HandleFunc("GET /api/a/{id}/reviews/{rid}", sv.api(1, sv.review))
+	mux.HandleFunc("POST /api/a/{id}/reviews/{rid}/{op}", sv.api(1, sv.review))
+	mux.HandleFunc("POST /api/a/{id}/voice", sv.api(2, sv.attachVoice))
+	mux.HandleFunc("GET /api/a/{id}/voice/{tid}", sv.api(1, sv.voice))
+	mux.HandleFunc("DELETE /api/a/{id}/voice/{tid}", sv.api(1, sv.voice))
+	mux.HandleFunc("GET /api/a/{id}/refresh", sv.api(5, sv.refresh))
+	mux.HandleFunc("POST /api/a/{id}/refresh", sv.api(5, sv.refresh))
+	mux.HandleFunc("GET /api/a/{id}/experiment", sv.api(5, sv.experiment))
+	mux.HandleFunc("POST /api/a/{id}/experiment", sv.api(5, sv.experiment))
+	mux.HandleFunc("GET /api/a/{id}/selection", sv.api(1, sv.selection))
+	mux.HandleFunc("GET /api/a/{id}/summary", sv.api(1, sv.summary))
 	mux.HandleFunc("GET /api/a/{id}/v", sv.api(1, sv.versions))
 	mux.HandleFunc("POST /api/a/{id}/v", sv.api(4, sv.commit))
+	mux.HandleFunc("POST /api/a/{id}/v/with-meta", sv.api(4, sv.commit))
 	mux.HandleFunc("GET /api/a/{id}/f/{path...}", sv.api(1, sv.file))
 	mux.HandleFunc("GET /api/a/{id}/view", sv.api(1, sv.view))
+	mux.HandleFunc("GET /api/a/{id}/portable", sv.api(1, sv.portable))
+	mux.HandleFunc("GET /api/a/{id}/backlinks", sv.api(1, sv.backlinks))
 	mux.HandleFunc("GET /api/a/{id}/site.zip", sv.api(1, sv.siteZip))
 	mux.HandleFunc("GET /api/a/{id}/chat/{path...}", sv.api(4, sv.chatGet))
 	mux.HandleFunc("GET /api/a/{id}/d/{path...}", sv.api(1, sv.docGet))
@@ -199,12 +237,11 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /c/{token}/{path...}", sv.content)
 
 	web, _ := fs.Sub(assets, "web")
-	static := http.FileServerFS(web)
 	shell := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		http.ServeFileFS(w, r, web, "index.html")
 	}
-	mux.Handle("GET /_/", http.StripPrefix("/_/", static))
+	mux.Handle("GET /_/", webFiles(web))
 	mux.HandleFunc("GET /_/{$}", http.NotFound) // the shell is served only with its policy, at / and /a/ID
 	mux.HandleFunc("GET /a/{id}", shell)
 	mux.HandleFunc("GET /{$}", shell)
@@ -219,6 +256,17 @@ func (sv *Server) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Canvi-Build", build)
+		if values := r.Header.Values(brokerHeader); len(values) != 0 {
+			w.Header().Set("Cache-Control", "no-store")
+			if len(values) != 1 || values[0] != "1" || sv.dev != "" ||
+				r.Header.Get("X-Dev-User") != "" || r.Header.Get("X-Canvi-Dev-Only") != "" ||
+				(r.Method != "GET" && r.Method != "POST") {
+				fail(w, 403, "broker requires the identity proxy")
+				return
+			}
+			broker.ServeHTTP(w, r)
+			return
+		}
 		if p := r.URL.Path; !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/c/") { // the shell's own files: kept by the browser, asked after every time
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("ETag", `"`+build+`"`)
@@ -260,6 +308,9 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 			v.Role = name
 		}
 	}
+	if r == 1 && reviewRole(m.Grants[login]) {
+		v.Role = m.Grants[login]
+	}
 	if m.Head > 0 {
 		f, caps, _ := sv.st.Files(m.ID, m.Head)
 		if v.Caps = caps; files {
@@ -267,6 +318,21 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 		}
 	}
 	return v
+}
+
+// Gallery cards never need version files, capabilities, grants or subscriptions.
+// Previews request their own signed view only when they approach the screen.
+type galleryCard struct {
+	Shared   bool      `json:"shared,omitempty"` // owner-only indication, never the grant list
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Owner    string    `json:"owner"`
+	Type     string    `json:"type,omitempty"`
+	Folder   string    `json:"folder,omitempty"`
+	Access   string    `json:"access"`
+	Updated  time.Time `json:"updated"`
+	Archived bool      `json:"archived,omitempty"`
+	Found    string    `json:"found,omitempty"`
 }
 
 // list answers with what a person may see, newest first, narrowed by q (words
@@ -278,10 +344,19 @@ func (sv *Server) list(w http.ResponseWriter, r *http.Request, c *ctx) {
 	q := r.URL.Query()
 	words, paged := strings.Fields(strings.ToLower(q.Get("q"))), q.Has("limit")
 	kinds, folders, archived := map[string]int{"page": 0}, map[string]int{}, 0
+	gallery := paged && q.Get("gallery") == "1"
+	recent := []map[string]string{}
+	var query [sha256.Size]byte
+	if len(words) > 0 {
+		query = sha256.Sum256([]byte(q.Get("q")))
+	}
 	var named, said []*Meta // the words are in its name, or only in what it says
 	found := map[string]string{}
 each:
 	for _, m := range sv.st.List() {
+		if r.Context().Err() != nil {
+			return
+		}
 		if role(m, c.login) == 0 {
 			continue
 		}
@@ -295,6 +370,10 @@ each:
 		case m.Archived:
 			archived++
 		default:
+			// Recent is global even when the gallery is filtered or searched.
+			if gallery && len(recent) < 8 {
+				recent = append(recent, map[string]string{"id": m.ID, "title": m.Title})
+			}
 			if kinds[k]++; m.Folder != "" {
 				folders[m.Folder]++
 			}
@@ -303,22 +382,24 @@ each:
 			(m.Archived != (q.Get("archived") == "1") && (len(words) == 0 || q.Has("archived"))) {
 			continue
 		}
+		if len(words) == 0 {
+			named = append(named, m)
+			continue
+		}
 		name := strings.ToLower(m.Title + "\n" + m.Folder + "\n" + m.ID)
 		for _, w := range words {
 			if strings.Contains(name, w) {
 				continue
 			}
-			text, low := sv.st.Text(m.ID)
-			i := strings.Index(low, w)
-			if i < 0 {
+			if q.Get("names") == "1" {
 				continue each
 			}
-			if len(text) != len(low) { // lower case of another length: the places no longer line up
-				text = low
+			match := sv.st.search(m, c.login, name, words, query)
+			if match == "" {
+				continue each
 			}
-			if from, to := max(0, i-60), min(len(text), i+len(w)+90); found[m.ID] == "" {
-				found[m.ID] = "…" + strings.ToValidUTF8(text[from:to], "") + "…"
-			}
+			found[m.ID] = match
+			break
 		}
 		if found[m.ID] == "" {
 			named = append(named, m)
@@ -328,23 +409,52 @@ each:
 	}
 	hits := append(named, said...)
 	total := len(hits)
+	var overview *projectOverview
+	if paged && q.Get("project") == "1" && q.Get("folder") != "" && !q.Has("type") && !q.Has("archived") && len(words) == 0 {
+		start, _ := strconv.Atoi(q.Get("commentsOffset"))
+		pin := q.Get("brief")
+		if !q.Has("brief") {
+			var err error
+			pin, err = sv.st.personalPin(c.login, q.Get("folder"), nil)
+			if err != nil {
+				failErr(w, err)
+				return
+			}
+		}
+		p := sv.st.projectOverview(hits, c.login, pin, start)
+		overview = &p
+	}
 	if paged {
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		hits = hits[min(max(offset, 0), total):]
 		hits = hits[:min(max(limit, 0), len(hits))]
 	}
-	items := []view{}
-	for _, m := range hits {
-		v := sv.show(m, c.login, false)
-		v.Found = found[m.ID]
-		items = append(items, v)
+	result := map[string]any{"total": total, "kinds": kinds, "folders": folders, "archived": archived}
+	if gallery {
+		cards := make([]galleryCard, 0, len(hits))
+		for _, m := range hits {
+			cards = append(cards, galleryCard{ID: m.ID, Title: m.Title, Owner: m.Owner, Type: m.Type, Folder: m.Folder,
+				Access: m.Access, Shared: m.Owner == c.login && len(m.Grants) > 0, Updated: m.Updated, Archived: m.Archived, Found: found[m.ID]})
+		}
+		result["items"], result["recent"], result["login"] = cards, recent, c.login
+	} else {
+		items := make([]view, 0, len(hits))
+		for _, m := range hits {
+			v := sv.show(m, c.login, false)
+			v.Found = found[m.ID]
+			items = append(items, v)
+		}
+		if !paged {
+			ok(w, items)
+			return
+		}
+		result["items"] = items
 	}
-	if !paged {
-		ok(w, items)
-		return
+	if overview != nil {
+		result["project"] = overview
 	}
-	ok(w, map[string]any{"items": items, "total": total, "kinds": kinds, "folders": folders, "archived": archived})
+	ok(w, result)
 }
 
 // folderName is a folder as it is kept: one line, of a length that fits a sidebar.
@@ -354,7 +464,18 @@ func folderName(s string) (string, bool) {
 }
 
 func (sv *Server) get(w http.ResponseWriter, r *http.Request, c *ctx) {
-	ok(w, sv.show(c.m, c.login, true))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	m := *c.m
+	m.Head = n
+	out := sv.show(&m, c.login, true)
+	if n > 0 && out.Files == nil {
+		fail(w, 404, "version unavailable")
+		return
+	}
+	ok(w, out)
 }
 
 // create makes an empty artifact, or one layered on a type. For a type it
@@ -434,8 +555,8 @@ func (sv *Server) patch(w http.ResponseWriter, r *http.Request, c *ctx) {
 		return
 	}
 	for _, g := range in.Grants {
-		if g != nil && (rank[*g] == 0 || *g == "owner") {
-			fail(w, 400, "role is view, comment, interact or edit")
+		if g != nil && !reviewRole(*g) && (rank[*g] == 0 || *g == "owner") {
+			fail(w, 400, "role is view, comment, interact, edit, writer or reviewer")
 			return
 		}
 	}
@@ -451,6 +572,9 @@ func (sv *Server) patch(w http.ResponseWriter, r *http.Request, c *ctx) {
 		}
 		if in.Archived != nil {
 			m.Archived = *in.Archived
+		}
+		if len(in.Grants) > 0 || in.Access != nil {
+			m.GrantVersion++
 		}
 		for who, g := range in.Grants {
 			if m.Grants == nil {
@@ -491,9 +615,15 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 	q := r.URL.Query()
 	cm := Commit{Base: -1, Keep: q.Get("keep") != "0", Put: map[string]File{}, Rm: q["rm"],
 		Msg: q.Get("msg"), By: c.login, Actor: c.actor}
+	for _, k := range []string{"base", "force", "from", "keep", "caps", "msg"} {
+		if len(q[k]) > 1 {
+			fail(w, 400, "repeated publish option "+k)
+			return
+		}
+	}
 	if q.Get("force") != "1" {
 		n, err := strconv.Atoi(q.Get("base"))
-		if err != nil {
+		if err != nil || n < 0 {
 			fail(w, 400, "base (the version you last saw) is required")
 			return
 		}
@@ -502,7 +632,12 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 	if q.Has("caps") {
 		cm.Caps = strings.FieldsFunc(q.Get("caps"), func(r rune) bool { return r == ',' })
 	}
-	if from, err := strconv.Atoi(q.Get("from")); err == nil {
+	if q.Has("from") {
+		from, err := strconv.Atoi(q.Get("from"))
+		if err != nil || from <= 0 {
+			fail(w, 400, "from must be a positive version")
+			return
+		}
 		old, err := sv.st.Version(c.m.ID, from)
 		if err != nil {
 			failErr(w, err)
@@ -534,6 +669,10 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 	}
 	if err := sv.jsonFiles(r.Body, &cm); err != nil {
 		failErr(w, err)
+		return
+	}
+	if cm.Folder != nil && c.role < rank["owner"] {
+		fail(w, 403, "only the owner changes the folder")
 		return
 	}
 	for i, p := range cm.Rm {
@@ -568,11 +707,13 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 // or curl: {"files": {"path": "text", "path": {"base64": "..."}, "path": null}}.
 func (sv *Server) jsonFiles(body io.Reader, cm *Commit) error {
 	var in struct {
-		Files map[string]*json.RawMessage
+		Files         map[string]*json.RawMessage
+		Title, Folder *string
 	}
 	if err := json.NewDecoder(body).Decode(&in); err != nil && err != io.EOF {
 		return fmt.Errorf("%w: bad JSON body", errInvalid)
 	}
+	cm.Title, cm.Folder = in.Title, in.Folder
 	for name, raw := range in.Files {
 		p, okPath := safePath(name)
 		if !okPath {
@@ -587,7 +728,7 @@ func (sv *Server) jsonFiles(body io.Reader, cm *Commit) error {
 		data := []byte(nil)
 		if json.Unmarshal(*raw, &text) == nil {
 			data = []byte(text)
-		} else if json.Unmarshal(*raw, &bin) == nil {
+		} else if json.Unmarshal(*raw, &bin) == nil && bin.Base64 != nil {
 			data = bin.Base64
 		} else {
 			return fmt.Errorf("%w: %s must be a string, {\"base64\": ...} or null", errInvalid, name)
@@ -601,17 +742,33 @@ func (sv *Server) jsonFiles(body io.Reader, cm *Commit) error {
 	return nil
 }
 
-func (sv *Server) pick(c *ctx, r *http.Request) int {
-	if n, err := strconv.Atoi(r.URL.Query().Get("v")); err == nil && n > 0 && n <= c.m.Head {
-		return n
+// An explicit version is a pin. Never substitute the latest for an
+// unavailable historical file, manifest, preview or export.
+func (sv *Server) pick(w http.ResponseWriter, c *ctx, r *http.Request) (int, bool) {
+	q := r.URL.Query()
+	if !q.Has("v") {
+		return c.m.Head, true
 	}
-	return c.m.Head
+	n, err := strconv.Atoi(q.Get("v"))
+	if err != nil || n < 1 || len(q["v"]) != 1 {
+		fail(w, 400, "choose a single positive version")
+		return 0, false
+	}
+	if n > c.m.Head {
+		fail(w, 404, "version unavailable")
+		return 0, false
+	}
+	return n, true
 }
 
 // file returns raw bytes for tools. It is never rendered: served from the
 // API origin as HTML it would run with the viewer's authority.
 func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
-	files, _, err := sv.st.Files(c.m.ID, sv.pick(c, r))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	files, _, err := sv.st.Files(c.m.ID, n)
 	f, has := files[r.PathValue("path")]
 	if err != nil || !has {
 		fail(w, 404, "not found")
@@ -620,16 +777,28 @@ func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	b, _ := os.ReadFile(sv.st.BlobPath(f.Hash))
+	b, err := os.ReadFile(sv.st.BlobPath(f.Hash))
+	if err != nil || int64(len(b)) != f.Size {
+		fail(w, 500, "file unavailable")
+		return
+	}
 	w.Write(b)
 }
 
 func (sv *Server) view(w http.ResponseWriter, r *http.Request, c *ctx) {
-	n, pin := sv.pick(c, r), 0
-	if n != c.m.Head {
-		pin = n // an old version is pinned; the latest follows the head
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
 	}
-	_, caps, _ := sv.st.Files(c.m.ID, n)
+	pin := 0
+	if r.URL.Query().Has("v") {
+		pin = n // only an unversioned preview follows the head
+	}
+	_, caps, err := sv.st.Files(c.m.ID, n)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
 	ok(w, map[string]any{"v": n, "head": c.m.Head, "caps": caps, "src": "/c/" + sv.st.Sign(c.m.ID, pin, 24*time.Hour) + "/index.html"})
 }
 
@@ -689,6 +858,15 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "not found", 404)
 		return
+	}
+	// A shared encoding is valid only for the exact built-in editor.
+	// Check the actual bytes after authorization and the ordinary blob read.
+	if m.Type != "" && !strings.Contains(p, "/") && path.Ext(p) == ".js" && wantsGzip(w, r) {
+		if data := packed().editors[sha256.Sum256(b)].bytes(); data != nil {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(data)))
+			b = data
+		}
 	}
 	// A page being navigated to gets its runtime before any of its own script.
 	// A page reading a file with fetch gets the bytes as stored.
@@ -753,7 +931,7 @@ func (sv *Server) docGet(w http.ResponseWriter, r *http.Request, c *ctx) {
 
 func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	p, valid := safePath(r.PathValue("path"))
-	if _, wr := docRule(p, c.login); !valid || c.role < wr {
+	if _, wr := docRule(p, c.login); !valid || c.role < wr || (c.role == 1 && reviewRole(c.m.Grants[c.login])) {
 		fail(w, 403, "your role does not allow writing "+r.PathValue("path"))
 		return
 	}
@@ -768,7 +946,12 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	}
 	ifv := -1
 	if s := r.Header.Get("If-Match"); s != "" {
-		ifv, _ = strconv.Atoi(s)
+		var err error
+		ifv, err = strconv.Atoi(s)
+		if err != nil || ifv < 0 {
+			fail(w, 400, "If-Match must be a nonnegative revision")
+			return
+		}
 	}
 	// A comment thread is a record: {anchor, msgs: [{by, text, time, agent}],
 	// resolved, agent} and nothing else. It only grows, each new message carries
@@ -777,7 +960,10 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	// while it waits to be delivered. Keys are matched exactly, so no reader can
 	// be shown a second copy of a field under another spelling.
 	check := func(old, new json.RawMessage) error {
-		if new != nil && boardShape(c.m, p) {
+		if err := sv.st.checkRequest(c.m, c.login, p, new); err != nil {
+			return err
+		}
+		if boardShape(c.m, p) && new != nil {
 			return checkStroke(new)
 		}
 		if strings.HasPrefix(p, "_chats/") {
@@ -797,9 +983,15 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 		if new == nil {
 			return nil
 		}
+		if a["agent"] == "requested" && b["agent"] == "requested" {
+			return bad("delivery already requested")
+		}
 		was, _ := a["msgs"].([]any)
 		now, _ := b["msgs"].([]any)
-		_, anchored := b["anchor"].(map[string]any)
+		anchor, anchored := b["anchor"].(map[string]any)
+		if _, voice := anchor["voice"]; voice && old == nil {
+			return bad("attach voice through the recording endpoint")
+		}
 		_, settled := b["resolved"].(bool)
 		for k := range b {
 			if !slices.Contains([]string{"anchor", "msgs", "resolved", "agent"}, k) {
@@ -830,7 +1022,24 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 		}
 		return nil
 	}
-	d, err := sv.st.PutDoc(c.m.ID, p, data, ifv, r.Method == "PATCH", c.login, check)
+	// A grant may have changed while the body was arriving.
+	sv.st.mu.Lock()
+	m, err := sv.st.Meta(c.m.ID)
+	if err != nil || role(m, c.login) != c.role || m.GrantVersion != c.m.GrantVersion {
+		sv.st.mu.Unlock()
+		fail(w, 403, "access changed, reread before writing")
+		return
+	}
+	c.m = m
+	d, err := sv.st.putDocLocked(c.m.ID, p, data, ifv, r.Method == "PATCH", c.login, check)
+	if err == nil && data == nil && strings.HasPrefix(p, "_comments/") {
+		if tid := strings.TrimPrefix(p, "_comments/"); nameRe.MatchString(tid) {
+			if e := os.Remove(sv.st.voicePath(c.m.ID, tid)); e != nil && !os.IsNotExist(e) {
+				err = e
+			}
+		}
+	}
+	sv.st.mu.Unlock()
 	if errors.Is(err, errConflict) {
 		fail(w, 409, "conflict", "v", d.V)
 		return
@@ -844,10 +1053,22 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 // ---- events
 
 func sameJSON(a, b any) bool {
-	var x, y any
-	ja, _ := json.Marshal(a)
-	jb, _ := json.Marshal(b)
-	return json.Unmarshal(ja, &x) == nil && json.Unmarshal(jb, &y) == nil && reflect.DeepEqual(x, y)
+	// Keep numeric tokens exact. A float64 round-trip can mistake an edit
+	// to a large identifier for an idempotent retry.
+	decode := func(raw any) (any, error) {
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		var out any
+		err = dec.Decode(&out)
+		return out, err
+	}
+	x, ex := decode(a)
+	y, ey := decode(b)
+	return ex == nil && ey == nil && reflect.DeepEqual(x, y)
 }
 
 // events streams the log as server-sent events from a cursor (since, or
@@ -867,11 +1088,15 @@ func (sv *Server) events(w http.ResponseWriter, r *http.Request, c *ctx) {
 	}
 	backlog, ch := sv.st.Subscribe(since, here)
 	defer sv.st.Unsubscribe(ch)
+	latest := latestDocs(backlog, only)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	fl := w.(http.Flusher)
 	send := func(e Event, replay bool) {
 		if only != "" && e.A != only {
+			return
+		}
+		if d, ok := e.Data.(docEvent); replay && ok && latest[[2]string{e.A, d.Path}] != e.Seq {
 			return
 		}
 		m := e.Was // a deletion is judged by who could see the artifact when it went
@@ -881,17 +1106,21 @@ func (sv *Server) events(w http.ResponseWriter, r *http.Request, c *ctx) {
 		if m == nil || role(m, c.login) == 0 {
 			return
 		}
-		if d, isDoc := e.Data.(map[string]any); isDoc && e.Type == "doc" {
-			p := fmt.Sprint(d["path"])
-			if rd, _ := docRule(p, c.login); role(m, c.login) < rd {
+		if e.Type == "doc" {
+			d, ok := e.Data.(docEvent)
+			if !ok {
 				return
 			}
-			if strings.HasPrefix(p, "_chats/") && !chatEventVisible(d["data"], c.login) {
+			if rd, _ := docRule(d.Path, c.login); role(m, c.login) < rd {
 				return
 			}
-			// A replay tells a returning client where each document stands now.
-			// What a document used to say, or said before it was deleted, is gone.
-			if cur, err := sv.st.GetDoc(e.A, p); replay && !(err != nil && d["deleted"] == true) && !(err == nil && fmt.Sprint(d["v"]) == fmt.Sprint(cur.V) && sameJSON(d["data"], cur.Data)) {
+			if replay {
+				if d, ok = sv.st.replayDoc(e, d); !ok {
+					return
+				}
+				e.Data = d
+			}
+			if strings.HasPrefix(d.Path, "_chats/") && !chatVisible(d.Data, c.login) {
 				return
 			}
 		}
@@ -906,6 +1135,7 @@ func (sv *Server) events(w http.ResponseWriter, r *http.Request, c *ctx) {
 	for _, e := range backlog {
 		send(e, true)
 	}
+	latest = nil
 	fl.Flush()
 	tick := time.NewTicker(25 * time.Second)
 	defer tick.Stop()

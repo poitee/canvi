@@ -74,20 +74,6 @@ func chatVisible(data json.RawMessage, login string) bool {
 	return json.Unmarshal(data, &t) == nil && t.Owner == login
 }
 
-func chatEventVisible(data any, login string) bool {
-	switch raw := data.(type) {
-	case json.RawMessage:
-		return chatVisible(raw, login)
-	case []byte:
-		return chatVisible(raw, login)
-	case string:
-		return chatVisible(json.RawMessage(raw), login)
-	default:
-		b, _ := json.Marshal(raw)
-		return chatVisible(b, login)
-	}
-}
-
 func (sv *Server) chatGet(w http.ResponseWriter, r *http.Request, c *ctx) {
 	if p := r.PathValue("path"); p == "" || p == "/" { // GET /a/ID/chat/
 		visible := []*Doc{}
@@ -151,6 +137,9 @@ func chatCheck(c *ctx, old, next json.RawMessage) error {
 		}
 		return checkChatMessages(c, previous, t, false)
 	}
+	if previous.Agent == "requested" && t.Agent == "requested" {
+		return bad("delivery already requested")
+	}
 	if t.Host != previous.Host || t.Owner != previous.Owner || t.Title != previous.Title {
 		return bad("chat ownership and its machine cannot change")
 	}
@@ -160,7 +149,8 @@ func chatCheck(c *ctx, old, next json.RawMessage) error {
 	node := c.actor["host"] == t.Host && (c.actor["thread"] == "" || c.actor["thread"] == previous.Thread)
 	if t.Thread != previous.Thread || t.Agent != previous.Agent || t.Error != previous.Error {
 		freshPrompt := (len(t.Msgs) > len(previous.Msgs) || previous.Agent == "failed") && t.Thread == previous.Thread && t.Agent == "requested" && t.Error == ""
-		if !freshPrompt && (!node || t.Agent == "" || len(t.Error) > 500 || (t.Thread != "" && !nameRe.MatchString(t.Thread))) {
+		cancel := previous.Agent == "requested" && t.Agent == "failed" && t.Thread == previous.Thread && len(t.Msgs) == len(previous.Msgs)
+		if !freshPrompt && !cancel && (!node || t.Agent == "" || len(t.Error) > 500 || (t.Thread != "" && !nameRe.MatchString(t.Thread))) {
 			return bad("only the chat's own machine or thread can update its state")
 		}
 	}
@@ -301,6 +291,9 @@ func t3Output(bin, project, title, prompt string, started bool, target ...t3Targ
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = strings.NewReader(prompt)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return "", errDeliveryUnknown
+	}
 	if err != nil {
 		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -339,7 +332,7 @@ func t3Output(bin, project, title, prompt string, started bool, target ...t3Targ
 	if id := strings.TrimSpace(string(out)); nameRe.MatchString(id) {
 		return id, nil
 	}
-	return "", fmt.Errorf("T3 did not return a thread id")
+	return "", errDeliveryUnknown
 }
 
 func (c *client) deliverChat(host, project, artifactID, path string, doc *Doc, artifact *view, login string) {
@@ -359,35 +352,25 @@ func (c *client) deliverChat(host, project, artifactID, path string, doc *Doc, a
 	fmt.Fprintf(&b, "\nThis is a chat with your user, not a page comment. Help with what they asked. When your response is ready, post it to this chat with:\n  canvi chat reply %s %s \"<your response>\"\n", artifactID, sid)
 	started := t.Thread == ""
 	target := c.chatTarget(project, artifact, host, login)
-	var err error
 	thread := t.Thread
-	if started {
-		thread, err = t3Output(t3bin(), target.Project, "Canvi · "+artifact.Title, b.String(), true, target)
-	} else {
-		_, err = t3Output(t3bin(), thread, "", b.String(), false)
-	}
-	for try := 0; err != nil && try < 2; try++ {
-		time.Sleep(time.Duration(try+1) * time.Second)
+	t.Agent = c.deliver(artifactID, path, doc, t.Thread, func() error {
+		var err error
 		if started {
 			thread, err = t3Output(t3bin(), target.Project, "Canvi · "+artifact.Title, b.String(), true, target)
 		} else {
 			_, err = t3Output(t3bin(), thread, "", b.String(), false)
 		}
-	}
-	// Re-read before writing: a person may have sent another prompt meanwhile.
-	var latest Doc
-	if c.do("GET", "/api/a/"+artifactID+"/d/"+path, nil, &latest) != nil || json.Unmarshal(latest.Data, &t) != nil {
+		return err
+	})
+	if t.Agent == "" {
 		return
 	}
-	if err != nil {
-		t.Agent, t.Error = "failed", strings.TrimSpace(err.Error())
-		if len(t.Error) > 500 {
-			t.Error = t.Error[:500]
-		}
+	if t.Agent == "failed" {
+		t.Error = "The machine could not deliver this prompt."
 	} else {
-		t.Thread, t.Agent, t.Error = thread, "delivered", ""
+		t.Thread, t.Error = thread, ""
 	}
 	body, _ := json.Marshal(t)
-	_ = c.do("PUT", "/api/a/"+artifactID+"/d/"+path, bytes.NewReader(body), nil, "If-Match", strconv.Itoa(latest.V))
+	_ = c.do("PUT", "/api/a/"+artifactID+"/d/"+path, bytes.NewReader(body), nil, "If-Match", strconv.Itoa(doc.V))
 	fmt.Fprintf(os.Stderr, "canvi node: chat %s on %s: %s\n", sid, host, t.Agent)
 }

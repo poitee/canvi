@@ -3,7 +3,7 @@
 Use a whiteboard for a brainstorm, a retro, a flowchart or an architecture
 sketch. Every shape is one document in the `shapes` collection. Use `canvi doc`
 to draw and edit live alongside other people. Keep existing IDs so arrows
-stay attached.
+and annotations stay attached.
 
 ```json
 {"overview": {"kind": "frame", "x": -30, "y": -60, "w": 560, "h": 180, "text": "Request path"},
@@ -18,9 +18,14 @@ stay attached.
 ```
 canvi new whiteboard --title "Request path"
 canvi doc load ID shapes shapes.json
-canvi doc ls ID shapes
+canvi summary ID
+canvi changes ID --since CURSOR
 ```
 
+- For an outline, read `shape`, `bounds` (x, y, width, height in board pixels),
+  `excerpt` (text or label), arrow endpoints and stroke `pointCount`. A zero
+  dimension means unspecified. Follow the cursor for the next page or changes.
+  Read the full points only when needed with `canvi doc get ID shapes/mark`.
 - Use `note` for a sticky, `box` for a diagram node and `text` for a heading.
   Omit `h` to fit the text. Leave at least 80 px between connected shapes.
   Set `fill` to yellow, blue, green, pink, gray or white for notes, boxes or ink.

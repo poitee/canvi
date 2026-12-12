@@ -17,7 +17,10 @@ import (
 )
 
 func (sv *Server) siteZip(w http.ResponseWriter, r *http.Request, c *ctx) {
-	n := sv.pick(c, r)
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
 	files, _, err := sv.st.Files(c.m.ID, n)
 	if err != nil {
 		failErr(w, err)

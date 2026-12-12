@@ -20,15 +20,15 @@ const guard = () => {
   if (f?.matches?.('.thumb iframe')) f.remove(), typing?.isConnected && typing.focus()
 }
 addEventListener('blur', guard)
-setInterval(guard, 250)
+
 
 // The server names its build in every answer. A different name than at first
 // means this page is an old copy, and the next move loads the new one.
 let build, stale = false
-async function api(method, path, body, revision) {
+async function api(method, path, body, revision, signal) {
   if (revision != null && (!Number.isSafeInteger(revision) || revision < 0)) throw { status: 400, message: 'invalid document version' }
   const res = await fetch('/api' + path, {
-    method, headers: { 'X-Canvi': '1', ...(revision != null && { 'If-Match': String(revision) }), ...(body && { 'Content-Type': 'application/json' }) },
+    method, signal, headers: { 'X-Canvi': '1', ...(revision != null && { 'If-Match': String(revision) }), ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body),
   })
   const b = res.headers.get('X-Canvi-Build')
@@ -74,9 +74,15 @@ paint()
 const toggle = () => $('button', { className: 'quiet icon toggle', title: 'Sidebar', onclick: () => ((shut = !shut), phone() || keep('side', shut ? '0' : '1'), paint()),
   innerHTML: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6 3v10"/></svg>' })
 addEventListener('click', e => document.querySelectorAll('details.pop[open]').forEach(d => d.contains(e.target) || (d.open = false)))
-// The viewer's menu, where the bar is too narrow to show its buttons: anything but choosing a version closes it.
-const closeMenu = () => document.querySelector('.top.open')?.classList.remove('open')
-addEventListener('click', e => e.target.closest('.more, .tools select') || closeMenu())
+// Keep the narrow toolbar open while navigating a submenu or entering a folder.
+function closeMenu() {
+  const bar = document.querySelector('.top.open')
+  if (!bar) return
+  bar.classList.remove('open')
+  bar.querySelector('.more').ariaExpanded = 'false'
+  bar.querySelectorAll('details[open]').forEach(d => d.open = false)
+}
+addEventListener('click', e => e.target.closest('.more, .tools select, .tools summary, .tools input') || closeMenu())
 addEventListener('blur', () => document.activeElement?.matches?.('.frame') && closeMenu())
 
 function backdrop(open) {
@@ -146,25 +152,34 @@ function cover() {
 
 // The sidebar: make something, pick a kind, a folder or the archive, jump to what changed last.
 // It asks for the counts and the eight newest, never for the whole list.
-let shelf = { types: [], folders: [] }
-async function drawSide(current) {
-  const s = await api('GET', '/a?limit=8'), q = new URLSearchParams(current ? '' : location.search), at = k => q.get(k) || ''
+let shelf = { types: [], folders: [] }, sideTurn = 0
+async function drawSide(current, s, currentFolder) {
+  const mine = ++sideTurn, route = navigation
+  s ??= await api('GET', '/a?gallery=1&limit=0')
+  if (mine !== sideTurn || route !== navigation) return
+  me = { login: s.login }
+  const q = new URLSearchParams(current ? '' : location.search), at = k => q.get(k) || ''
   const types = Object.keys(s.kinds).filter(k => k !== 'page').sort().map(id => ({ id, title: id[0].toUpperCase() + id.slice(1) }))
-  shelf = { types, folders: Object.keys(s.folders).sort((x, y) => x.localeCompare(y)) }
-  const name = $('input', { placeholder: 'Name', onkeydown: e => e.key === 'Enter' && name.nextSibling.querySelector('button')?.click() })
-  const link = (href, on, text, count) => $('a', { href, className: on ? 'on' : '', onclick: nav }, $('span', { textContent: text }), count != null && $('span', { className: 'dim', textContent: count }))
+  const folder = current ? (currentFolder ?? shelf.folder ?? '') : at('folder')
+  shelf = { types, folders: Object.keys(s.folders).sort((x, y) => x.localeCompare(y)),
+    folder, recent: s.recent, current }
+  const scope = folder ? '&folder=' + encodeURIComponent(folder) : ''
+  const link = (href, on, text, count) => $('a', { href, className: on ? 'on' : '', 'aria-current': on && 'page', onclick: nav }, $('span', { textContent: text }), count != null && $('span', { className: 'dim', textContent: count }))
   fill(side,
     $('div', { className: 'brand' }, $('a', { className: 'logo', href: '/', onclick: nav }, $('i'), 'Canvi'), toggle()),
-    $('details', { className: 'pop' }, $('summary', { className: 'go', textContent: 'New' }),
-      $('div', { className: 'sheet' }, name, $('div', { className: 'menu' }, types.map(t => $('button', { onclick: () => create(t, name.value) }, $('span', { textContent: t.title }), $('span', { className: 'dim', textContent: FOR[t.id] })))))),
+    newMenu(types, at('folder')),
+    $('button', { className: 'quick-find quiet', onclick: quickFind, ariaHasPopup: 'dialog', 'aria-keyshortcuts': 'Control+k Meta+k' },
+      $('span', { textContent: 'Quick find' }), $('kbd', { textContent: navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K' })),
     $('div', { className: 'scroll' },
-      $('nav', { className: 'menu' }, link('/', !current && ![...q.keys()].length, 'All', Object.values(s.kinds).reduce((n, k) => n + k, 0)),
+      $('nav', { className: 'menu' }, link('/?inbox=1' + scope, !!at('inbox'), 'Inbox'),
+        link('/?work=decisions' + scope, !!at('work'), 'Workspace'),
+        link('/', !current && ![...q.keys()].length, 'All', Object.values(s.kinds).reduce((n, k) => n + k, 0)),
         [{ id: 'page', title: 'Pages' }, ...types].map(t => link('/?type=' + t.id, at('type') === t.id, t.title, s.kinds[t.id]))),
       shelf.folders.length > 0 && $('div', { className: 'label', textContent: 'Folders' }),
       $('nav', { className: 'menu' }, shelf.folders.map(f => link('/?folder=' + encodeURIComponent(f), at('folder') === f, f, s.folders[f])),
         (s.archived > 0 || at('archived')) && link('/?archived=1', !!at('archived'), 'Archive', s.archived)),
-      s.items.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
-      $('nav', { className: 'menu' }, s.items.map(a => link('/a/' + a.id, a.id === current, a.title)))),
+      s.recent.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
+      $('nav', { className: 'menu' }, s.recent.map(a => link('/a/' + a.id, a.id === current, a.title)))),
     backdrop(),
     $('button', { className: 'backup-link', textContent: 'Backup', title: 'Back up the canvas across your tailnet', onclick: backups }),
     $('div', { className: 'me dim hush', textContent: me.login, title: 'Signed in through Tailscale' }))
@@ -182,33 +197,88 @@ function filing(a, done, label) {
 }
 // What a person starts by hand: each type opens in its own editor, empty.
 const FOR = { doc: 'Writing', sheet: 'Tables', slides: 'A deck', whiteboard: 'Sketching', design: 'Screens' }
-const create = async (t, title = '') => go('/a/' + (fresh = (await api('POST', '/a', { title: title.trim() || 'Untitled ' + t.title.toLowerCase(), type: t.id })).artifact.id))
+const create = async (t, title = '', folder = '') => go('/a/' + (fresh = (await api('POST', '/a', { title: title.trim() || 'Untitled ' + t.title.toLowerCase(), type: t.id, folder })).artifact.id))
+function newMenu(types, folder) {
+  const name = $('input', { placeholder: 'Name', onkeydown: e => e.key === 'Enter' && name.nextSibling.querySelector('button')?.click() })
+  return $('details', { className: 'pop new' }, $('summary', { className: 'go', textContent: 'New' }),
+    $('div', { className: 'sheet' }, folder && $('span', { className: 'dim', textContent: 'New in ' + folder }),
+      name, $('div', { className: 'menu' }, types.map(t => $('button', { onclick: () => create(t, name.value, folder) },
+        $('span', { textContent: t.title }), $('span', { className: 'dim', textContent: FOR[t.id] }))))))
+}
 
 function nav(e) {
+  if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
   e.preventDefault()
   go(e.currentTarget.getAttribute('href'))
 }
 function go(path) {
   history.pushState(null, '', path)
-  route()
+  return route()
 }
+let styles
+export function workStyle() {
+  return styles ??= new Promise((resolve, reject) => {
+    const link = $('link', { rel: 'stylesheet', href: '/_/work.css', onload: resolve, onerror: () => {
+      link.remove()
+      styles = null
+      reject(new Error('Could not load workspace styles. Try again.'))
+    } })
+    document.head.append(link)
+  })
+}
+let navigation = 0
 async function route() {
+  const mine = ++navigation
+  document.querySelector('dialog.jump[open]')?.close()
   stop()
   stop = () => {}
-  me ??= await api('GET', '/me')
   if (phone()) (shut = true), paint() // on a phone the sidebar lies over the page, so every move closes it
   const m = location.pathname.match(/^\/a\/([^/]+)/)
   try {
-    await drawSide(m?.[1])
+    const workspace = new URLSearchParams(location.search).has('work')
+    if (!m && (workspace || new URLSearchParams(location.search).has('inbox'))) {
+      const [s, module] = await Promise.all([api('GET', '/a?gallery=1&limit=0'), workspace ? import('./work.js') : import('./inbox.js'), workStyle()])
+      if (mine !== navigation) return
+      drawSide(null, s)
+      return workspace ? await module.work(shelf.folders) : await module.inbox(shelf.folders)
+    }
+    if (!m) return await gallery()
+    const [page, module, artifact] = await Promise.all([
+      api('GET', '/a?gallery=1&limit=0'), import('./viewer.js'), api('GET', '/a/' + m[1]),
+    ])
+    if (mine !== navigation) return
     if (stale) return location.reload()
-    await (m ? viewer(m[1]) : gallery())
+    drawSide(m[1], page, artifact.folder)
+    await module.viewer(artifact, cleanup => { stop = cleanup })
   } catch (e) {
-    fill(main, $('main', { className: 'list' }, $('header', {}, toggle()), $('p', { className: 'empty', textContent: e.status === 404 ? 'Nothing here, or it is not shared with you.' : e.message })))
+    if (mine !== navigation) return
+    stop()
+    stop = () => {}
+    fill(main, $('main', { className: 'list' }, $('header', {}, toggle()),
+      $('p', { className: 'empty', role: 'alert', textContent: e.status === 404 ? 'Nothing here, or it is not shared with you.' : 'Could not load this page. Check your connection or access.' }),
+      $('button', { textContent: 'Try again', onclick: route }), ' ', $('a', { href: '/', textContent: 'All items', onclick: nav })))
   }
 }
+let finding = false
+async function quickFind() {
+  if (finding || document.querySelector('dialog[open]')) return
+  const mine = navigation
+  finding = true
+  try {
+    const [module] = await Promise.all([import('./jump.js'), workStyle()])
+    if (mine === navigation && !document.querySelector('dialog[open]')) module.openFind(shelf)
+  } catch {
+    if (mine === navigation) alert('Quick find could not load. Try again or search from the gallery.')
+  } finally { finding = false }
+}
+addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || e.repeat || !(e.ctrlKey || e.metaKey) ||
+      e.key.toLowerCase() !== 'k' || e.target.isContentEditable || e.target.closest?.('dialog, textarea, input:not(.find), select')) return
+  e.preventDefault()
+  quickFind()
+})
 addEventListener('popstate', route)
 addEventListener('keydown', e => e.key === '/' && !e.target.closest?.('input, textarea, select') && document.querySelector('.find') && (e.preventDefault(), document.querySelector('.find').focus()))
-route()
 
 // ---- the bridge between a page and the API
 // A page may only use what its version declared, only on its own artifact, and
@@ -266,441 +336,333 @@ function serve(frame, bridge, other = () => {}) {
 
 // ---- gallery
 
+// A pin is a personal shortcut. Store only its ID, scoped to this login and
+// folder. The server resolves it against the current gallery on every visit.
+const PIN = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15 3 6 6-2 1-4 4-1 5-9-9 5-1 4-4zM9.5 14.5 3 21"/></svg>'
+function project(folder) {
+  const key = 'brief.' + JSON.stringify([me.login, folder])
+  const panel = $('section', { className: 'overview', hidden: true, ariaLabel: 'Project overview' })
+  const recent = $('h2', { textContent: 'Recent items', hidden: true })
+  const pins = new Map()
+  let brief = '', start = 0, turn = 0, saving = false
+  async function refresh(offset = start) {
+    const mine = ++turn
+    const params = new URLSearchParams({ folder, limit: 0, project: 1, commentsOffset: offset })
+    try {
+      const r = await api('GET', '/a?' + params)
+      if (turn === mine && panel.isConnected) show(r)
+    } catch {
+      if (turn === mine && panel.isConnected) {
+        fill(panel, $('button', { textContent: 'Reload project overview', onclick: () => refresh(offset) }))
+      }
+    }
+  }
+  async function pin(id) {
+    if (saving) return
+    saving = true
+    try {
+      await api('PUT', '/me/brief', { folder, id, previous: brief })
+      keep(key, '')
+    } catch (e) {
+      alert(e.status === 409 ? 'Your pin changed on another device. Check the latest brief and try again.' : 'Could not save the pin. ' + e.message)
+    } finally {
+      await refresh()
+      saving = false
+    }
+  }
+  function button(a) {
+    const el = $('button', { className: 'quiet icon pin', innerHTML: PIN, title: 'Pin as brief', ariaLabel: 'Pin as brief · ' + a.title,
+      onclick: () => pin(brief === a.id ? '' : a.id) })
+    el.setAttribute('aria-pressed', brief === a.id)
+    pins.set(a.id, el)
+    return el
+  }
+  function reset() {
+    turn++
+    pins.clear()
+    panel.hidden = recent.hidden = true
+    panel.replaceChildren()
+  }
+  function show(r) {
+    const data = r.project
+    if (!data) return
+    const { brief: b, comments, open, offset } = data
+    start = offset
+    brief = b?.id || ''
+    for (const [id, el] of pins) el.setAttribute('aria-pressed', id === brief)
+    panel.hidden = recent.hidden = !r.total
+    if (!r.total) return panel.replaceChildren()
+    const end = offset + comments.length
+    const page = (label, n, disabled) => $('button', { className: 'quiet', textContent: label, disabled, onclick: () => refresh(n) })
+    fill(panel,
+      $('section', { className: 'brief' },
+        $('div', { className: 'row' }, $('h2', { className: 'grow', textContent: 'Pinned brief' }),
+          b && $('button', { className: 'quiet', textContent: 'Unpin', onclick: () => pin('') })),
+        b ? $('a', { href: '/a/' + b.id, onclick: nav },
+          $('b', { textContent: b.title }), b.excerpt && $('p', { textContent: b.excerpt }),
+          $('span', { className: 'dim', textContent: 'Open ' + kind(b) + ' ↗' }))
+          : $('p', {}, 'Use the ', $('span', { innerHTML: PIN, ariaLabel: 'pin' }), ' beside an item to pin it for your account across devices.'),
+        !b && keep(key) && $('button', { className: 'quiet', textContent: 'Sync this browser’s previous pin', onclick: () => pin(keep(key)) })),
+      $('section', { className: 'discussions' },
+        $('div', { className: 'row' }, $('h2', { textContent: 'Open comments' }),
+          $('span', { className: 'dim grow', textContent: open > comments.length ? (offset + 1) + '–' + end + ' of ' + open : String(open) }),
+          (offset > 0 || end < open) && [page('Previous', offset - 1, !offset), page('Next', end, end >= open)]),
+        !open && $('p', { textContent: 'No open comments.' }),
+        comments.map(t => $('a', { href: '/a/' + t.artifact + '?comment=' + encodeURIComponent(t.thread), onclick: nav, title: t.excerpt },
+          $('span', { textContent: t.excerpt }),
+          $('span', { className: 'dim', textContent: [t.title, t.author, ago(t.time)].filter(Boolean).join(' · ') })))))
+  }
+  return { panel, recent, button, show, refresh, reset }
+}
+
 // The list comes fifty at a time: the first on arriving, the next when asked for.
 // What narrows it is in the address: ?type, ?folder, ?archived or ?q, the words searched for.
+function galleryPage(offset, signal) {
+  const ask = new URLSearchParams(location.search)
+  if (ask.get('folder')) {
+    if (!ask.get('q') && !offset) {
+      ask.set('project', '1')
+      ask.delete('brief')
+      ask.set('commentsOffset', 0)
+    } else if (ask.get('q') && !ask.has('archived')) ask.set('archived', 0)
+  }
+  ask.set('gallery', '1')
+  ask.set('limit', 50)
+  ask.set('offset', offset)
+  return api('GET', '/a?' + ask, null, null, signal)
+}
+
 function gallery() {
   document.title = 'Canvi'
   const page = $('main', { className: 'list' }), items = $('div', { className: 'items' }), live = new Map(), line = [], shown = new Set()
   const h1 = $('h1'), count = $('span', { className: 'dim grow' }), empty = $('p', { className: 'empty' })
-  const more = $('button', { className: 'next', onclick: () => load() }), make = $('button', { onclick: () => create(type) })
-  let q = new URLSearchParams(location.search), total = 0, turn = 0, type, timer
-  const find = $('input', { className: 'find', type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: q.get('q') || '', oninput: () => {
+  const more = $('button', { className: 'next', onclick: () => load() }), make = $('button', { onclick: () => create(type, '', folder) })
+  let q = new URLSearchParams(location.search), total = 0, turn = 0, type, timer, request
+  const problem = $('div', { role: 'alert' })
+  const folder = q.get('folder')
+  let overview
+  const search = folder ? 'Search folder' : 'Search'
+  const find = $('input', { className: 'find', type: 'search', placeholder: search, 'aria-label': search, value: q.get('q') || '', oninput: () => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      history.replaceState(null, '', find.value.trim() ? '/?q=' + encodeURIComponent(find.value.trim()) : '/')
-      drawSide()
+      const params = new URLSearchParams()
+      if (folder) params.set('folder', folder)
+      if (find.value.trim()) params.set('q', find.value.trim())
+      history.replaceState(null, '', params.size ? '/?' + params : '/')
       load(true)
     }, 200)
   } })
   // Each item is shown as itself: its page, small, alive, and unable to change anything.
   // A page runs only while its item is on screen or about to be, and four at most are starting at once.
+  let compact = keep('gallery.layout') === 'list', guardTimer
+  const layout = $('button', { type: 'button', className: 'icon gallery-layout', ariaLabel: 'List view', onclick: () => {
+    compact = !compact
+    keep('gallery.layout', compact ? 'list' : 'grid')
+    showLayout()
+  } })
+  function showLayout() {
+    items.classList.toggle('compact', compact)
+    layout.setAttribute('aria-pressed', String(compact))
+    layout.title = compact ? 'Show grid with previews' : 'Show list without previews'
+    const path = compact ? 'M2 2h5v5H2z M10 2h5v5h-5z M2 10h5v5H2z M10 10h5v5h-5z' : 'M2 3h1 M6 3h9 M2 8h1 M6 8h9 M2 13h1 M6 13h9'
+    layout.innerHTML = '<svg width="17" height="17" viewBox="0 0 17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" aria-hidden="true"><path d="' + path + '"/></svg>'
+    if (compact) clearPreviews()
+    for (const card of items.children) {
+      if (compact) card.querySelector('.thumb')?.remove()
+      else card.resume()
+    }
+  }
   let starting = 0
   const next = () => { while (starting < 4 && line.length) line.shift()() }
   const eye = new IntersectionObserver(es => es.forEach(e => e.target.show(e.isIntersecting)), { root: page, rootMargin: '300px' })
   const preview = a => {
+    guardTimer ??= setInterval(guard, 250)
     const thumb = $('div', { className: 'thumb' })
     thumb.show = on => {
       if (!on) return live.get(thumb)?.(), live.delete(thumb), thumb.replaceChildren()
-      if (live.has(thumb)) return
-      let view = {}, begun = false
-      const end = () => begun && ((begun = false), starting--, next())
-      const frame = $('iframe', { sandbox: 'allow-scripts', tabIndex: -1, 'aria-hidden': 'true', onload: () => frame.src && (frame.classList.add('in'), end()) })
-      const unserve = serve(frame, reads(a.id, () => view, () => 'view'))
-      live.set(thumb, () => (unserve(), end())) // one taken off the list while starting gives its place up
-      thumb.append(frame)
-      line.push(() => {
-        if (!frame.isConnected) return
-        begun = true
+      if (compact || !thumb.isConnected || live.has(thumb)) return
+      // A queued preview needs neither a browsing context nor a message listener.
+      // Discard late responses if the card left the viewport and came back.
+      let timeout, unserve
+      const end = () => {
+        if (!timeout) return
+        clearTimeout(timeout)
+        timeout = null
+        starting--
+        next()
+      }
+      const controller = new AbortController()
+      const cancel = () => { controller.abort(); unserve?.(); end() }
+      live.set(thumb, cancel)
+      const current = () => thumb.isConnected && live.get(thumb) === cancel
+      line.push(async () => {
+        if (!current()) return
         starting++
-        setTimeout(end, 4000) // a page that is slow to load does not hold the others up
-        api('GET', `/a/${a.id}/view`).then(v => ((view = v), (frame.src = v.src + '?preview'))).catch(end)
+        timeout = setTimeout(end, 4000)
+        try {
+          const view = await api('GET', `/a/${a.id}/view`, null, null, controller.signal)
+          if (!current()) return end()
+          const frame = $('iframe', { src: view.src + '?preview', sandbox: 'allow-scripts', tabIndex: -1,
+            'aria-hidden': 'true', onload: () => { frame.classList.add('in'); end() } })
+          unserve = serve(frame, reads(a.id, () => view, () => 'view'))
+          thumb.append(frame)
+        } catch { end() }
       })
       next()
     }
     eye.observe(thumb)
     return thumb
   }
-  stop = () => (clearTimeout(timer), eye.disconnect(), (line.length = 0), live.forEach(f => f()))
-  const fits = a => (q.get('archived') ? !!a.archived : !a.archived || !!q.get('q')) && (!q.has('folder') || a.folder === q.get('folder'))
+  function clearPreviews() {
+    eye.disconnect()
+    clearInterval(guardTimer)
+    guardTimer = null
+    line.length = 0
+    live.forEach(cancel => cancel())
+    live.clear()
+  }
+  stop = () => { turn++; clearTimeout(timer); request?.abort(); clearPreviews() }
+  const fits = a => (q.get('archived') === '1' ? !!a.archived : !a.archived || (!folder && !!q.get('q'))) && (!q.has('folder') || a.folder === q.get('folder'))
+  const inProject = () => overview && !q.get('q') && !q.has('archived') && !q.has('type')
   const item = a => {
     // Once filed elsewhere, an item stays only if it still belongs in what is shown.
-    const filed = b => (fits(b) ? el.replaceWith(item(b)) : (el.remove(), shown.delete(a.id), total--), tally(), drawSide())
-    const el = $('div', { className: 'item' },
-      $('a', { href: '/a/' + a.id, onclick: nav }, preview(a), $('b', { textContent: a.title })),
+    const filed = b => {
+      if (!el.isConnected) return
+      const thumb = el.querySelector('.thumb')
+      if (thumb) { eye.unobserve(thumb); thumb.show(false) }
+      if (fits(b)) el.replaceWith(item(b))
+      else { el.remove(); shown.delete(a.id); total-- }
+      tally()
+      drawSide()
+      if (inProject()) overview.refresh()
+    }
+    const link = $('a', { href: '/a/' + a.id, onclick: nav }, !compact && preview(a), $('b', { textContent: a.title }))
+    const sharing = a.access === 'tailnet' ? 'shared with the tailnet' :
+      (a.shared || Object.keys(a.grants || {}).length ? 'shared individually' : 'private')
+    const el = $('div', { className: 'item' }, link,
       $('div', { className: 'row' },
-        $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0], !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
-        a.role === 'owner' && filing(a, filed)),
+        $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), a.owner === me.login ? sharing : 'from ' + a.owner.split('@')[0], !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
+        inProject() && overview.button(a),
+        a.owner === me.login && filing(a, filed)),
       a.found && $('span', { className: 'found', textContent: a.found }))
+    el.resume = () => link.prepend(preview(a))
     return el
+  }
+  const heading = () => {
+    const category = q.get('type') === 'page' ? 'Pages' : type?.title || q.get('type') || 'All'
+    return folder || (q.get('q') ? 'Search' : q.get('archived') ? 'Archive' : category)
   }
   const tally = () => {
     const n = items.children.length
     type = shelf.types.find(t => t.id === q.get('type'))
-    h1.textContent = q.get('q') ? 'Search' : q.get('archived') ? 'Archive' : q.get('folder') || (q.get('type') === 'page' ? 'Pages' : type?.title || q.get('type') || 'All')
+    h1.textContent = heading()
     count.textContent = total || ''
     Object.assign(more, { hidden: n >= total, textContent: `Show more · ${n} of ${total}` })
     Object.assign(make, { hidden: !type, textContent: 'New ' + type?.title.toLowerCase() })
     Object.assign(empty, { hidden: total > 0, textContent: q.get('q') ? 'Nothing found.' : q.get('archived') ? 'Nothing is archived.' : q.has('folder') ? 'Nothing in this folder.' : type ? 'Nothing of this kind yet.' : 'Nothing here yet. Start something with New, or have an agent publish: canvi publish page.html' })
   }
   async function load(anew) {
-    const mine = anew ? ++turn : turn, ask = new URLSearchParams(anew ? location.search : q)
-    ask.set('limit', 50)
-    ask.set('offset', anew ? 0 : items.children.length)
-    const r = await api('GET', '/a?' + ask)
-    if (mine !== turn) return // something else has been searched for since
-    if (anew) (q = new URLSearchParams(location.search)), shown.clear(), items.replaceChildren()
+    const mine = ++turn
+    request?.abort()
+    request = new AbortController()
+    more.disabled = true
+    fill(problem)
+    let r
+    try {
+      r = await galleryPage(anew ? 0 : items.children.length, request.signal)
+    } catch (err) {
+      if (mine !== turn || !page.isConnected) return
+      // A failed search must not present the old query's results as new.
+      if (anew || err.status === 401 || err.status === 403) {
+        clearPreviews()
+        shown.clear()
+        fill(items)
+        overview?.reset()
+        count.textContent = ''
+        make.hidden = empty.hidden = true
+        anew = true
+      }
+      more.hidden = true
+      fill(problem, $('p', {}, 'Could not load these items. Check your connection or access. ',
+        $('button', { textContent: 'Try again', onclick: () => load(anew) })))
+      return
+    } finally {
+      if (mine === turn) more.disabled = false
+    }
+    if (mine !== turn || !page.isConnected) return
+    if (stale) return location.reload()
+    if (anew) {
+      drawSide(null, r)
+      if (folder && !overview) {
+        overview = project(folder)
+        header.append(newMenu(shelf.types, folder))
+        items.before(overview.panel, overview.recent)
+      }
+      q = new URLSearchParams(location.search)
+      clearPreviews()
+      shown.clear()
+      items.replaceChildren()
+      if (overview) { overview.reset(); overview.show(r) }
+    }
     total = r.total
     items.append(...r.items.filter(a => !shown.has(a.id) && shown.add(a.id)).map(item)) // a list that moved between two askings may repeat one
     tally()
   }
-  fill(page, cover(), $('header', {}, toggle(), h1, count, find, make), items, more, empty)
+  if (folder) page.classList.add('project')
+  // Search is available while the server is still reading the first page.
+  const header = $('header', { className: 'gallery-heading' }, toggle(), h1, count, find, layout, make)
+  showLayout()
+  h1.textContent = heading()
+  make.hidden = more.hidden = empty.hidden = true
+  fill(page, cover(), header, problem, items, more, empty)
   fill(main, page)
   return load(true)
 }
 
-// A PDF with one JPEG to a page, at the size the page had on screen (96 to the inch).
-function pdf(pages) {
-  const out = [], at = []
-  let pos = 0
-  const put = (...xs) => xs.forEach(x => (out.push(x), (pos += x.size ?? x.length)))
-  const obj = (n, dict, ...stream) => ((at[n] = pos), put(`${n} 0 obj\n${dict}\n`, ...stream, 'endobj\n'))
-  put('%PDF-1.4\n')
-  obj(1, '<</Type/Catalog/Pages 2 0 R>>')
-  obj(2, `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => 3 + 3 * i + ' 0 R').join(' ')}]>>`)
-  pages.forEach((p, i) => {
-    const n = 3 + 3 * i, k = Math.min(.75, 14400 / p.w, 14400 / (p.w * p.py / p.px)) // no side of a PDF page may pass 200 inches
-    const W = (p.w * k).toFixed(2), H = (p.w * p.py / p.px * k).toFixed(2), draw = `q ${W} 0 0 ${H} 0 0 cm /I Do Q`
-    obj(n, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Contents ${n + 1} 0 R/Resources<</XObject<</I ${n + 2} 0 R>>>>>>`)
-    obj(n + 1, `<</Length ${draw.length}>>`, `stream\n${draw}\nendstream\n`)
-    obj(n + 2, `<</Type/XObject/Subtype/Image/Width ${p.px}/Height ${p.py}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${p.blob.size}>>`, 'stream\n', p.blob, '\nendstream\n')
-  })
-  const xref = pos
-  put(`xref\n0 ${at.length}\n0000000000 65535 f \n${at.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size ${at.length}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`)
-  return new Blob(out, { type: 'application/pdf' })
-}
-
 // ---- backup and static publishing
 
+// Copy only on a user gesture. When clipboard access is absent or denied,
+// leave a keyboard-selectable version, and never claim a failed copy worked.
+export function copyText(label, text) {
+  let reset
+  const copy = $('button', { type: 'button', textContent: label, onclick: async () => {
+    const value = typeof text === 'function' ? text() : text
+    try {
+      await navigator.clipboard.writeText(value)
+      clearTimeout(reset)
+      copy.textContent = 'Copied'
+      reset = setTimeout(() => { copy.textContent = label }, 1800)
+    } catch {
+      if (!copy.isConnected) return
+      const area = $('textarea', { rows: 2, value, readOnly: true, ariaLabel: label + ' manually' })
+      copy.replaceWith(area)
+      area.focus()
+      area.select()
+    }
+  } })
+  return copy
+}
+
 const commandRow = (text, title) => $('div', { className: 'command-row' },
-  $('code', { textContent: text, title }),
-  $('button', { textContent: 'Copy', onclick: async e => { await navigator.clipboard?.writeText(text); e.currentTarget.textContent = 'Copied'; setTimeout(() => (e.currentTarget.textContent = 'Copy'), 1400) } }))
+  $('code', { textContent: text, title }), copyText('Copy', text))
 
 function backups() {
   const dlg = $('dialog', { className: 'dialog transport-dialog' })
   fill(dlg,
-    $('h3', { textContent: 'A backup on every machine' }),
-    $('p', { textContent: 'Canvi makes one timestamped archive of the host’s artifacts, versions, documents and signing key, verifies it, and keeps the ten newest copies on each configured tailnet machine. Your live canvas keeps running.' }),
-    $('h4', { textContent: 'Back up the fleet now' }), commandRow('canvi backup', 'Run on a machine with your fleet configuration'),
-    $('h4', { textContent: 'See the copies' }), commandRow('canvi backup list', 'Show backups on every configured machine'),
-    $('p', { className: 'dim', textContent: 'Machines and connection methods come from ~/.config/canvi/fleet. Restore is deliberately to a new folder, never over live data: canvi backup restore MACHINE BACKUP.' }),
+    $('h3', { textContent: 'Fleet backups' }),
+    $('p', {}, $('strong', { textContent: 'These archives are unencrypted.' }),
+      ' They include private conversations, personal data and the signing key. Check the configured destinations before making a copy.'),
+    $('h4', { textContent: 'List existing copies' }), commandRow('canvi backup list', 'List copies on your configured machines'),
+    $('h4', { textContent: 'Make a copy' }), commandRow('canvi backup', 'Run on a machine with your fleet configuration'),
+    $('p', { className: 'dim', textContent: 'Each configured machine keeps ten recent archives. Copying a live store can miss changes. Use the separate encrypted recovery procedure for production.' }),
+    $('p', { className: 'dim', textContent: 'Review ~/.config/canvi/fleet for your destinations. Restore to a separate folder with canvi backup restore MACHINE BACKUP.' }),
     $('div', { className: 'row' }, $('span', { className: 'grow' }), $('button', { className: 'go', textContent: 'Done', onclick: () => dlg.close() })))
   dlg.addEventListener('close', () => dlg.remove())
   document.body.append(dlg)
   dlg.showModal()
 }
 
-// ---- viewer
+route()
 
-async function viewer(id) {
-  let a = await api('GET', '/a/' + id)
-  let view, versions = [], threads = [], seen = 0, live = false, railOpen = false, railMode = 'comments', anchor = '', here = [], link = '', saving
-  let machines = [], chats = [], chatSession = null, chatUnread = 0
-  const own = new Set() // versions this page wrote without asking for a reload
-  const canEdit = () => a.role === 'edit' || a.role === 'owner'
-  const frame = $('iframe', { className: 'frame', sandbox: 'allow-scripts allow-forms allow-modals allow-downloads', allow: 'fullscreen', title: a.title, onload: () => frame.src && fresh === id && (frame.blur(), frame.focus()) }) // once its page is in it, not while it is still blank
-  // The title is built once so that a redraw of the bar never interrupts typing in it.
-  const title = $('input', { className: 'title', 'aria-label': 'Title', onchange: async () => {
-    if (title.value.trim()) await api('PATCH', '/a/' + id, { title: title.value.trim() })
-    title.blur()
-    drawSide(id)
-  } })
-  const tools = $('span', { className: 'tools' }), note = $('span'), rail = $('aside', { className: 'rail' })
-  const more = $('button', { className: 'quiet icon more', title: 'Menu', onclick: () => more.parentNode.classList.toggle('open'), innerHTML: DOTS })
-  fill(main, $('header', { className: 'top' }, toggle(), title, tools, more, note), $('div', { className: 'stage' }, frame, rail))
-
-  const load = async v => {
-    view = await api('GET', `/a/${id}/view` + (v ? '?v=' + v : ''))
-    seen = view.v
-    live = false
-    frame.src = view.src
-    versions = await api('GET', `/a/${id}/v`)
-    drawBar()
-  }
-  const loadThreads = async () => {
-    threads = (await api('GET', `/a/${id}/d/_comments/`)).filter(x => Array.isArray(x.data?.msgs)).sort((x, y) => x.data.resolved - y.data.resolved || (x.time < y.time ? 1 : -1))
-    drawBar()
-    drawRail()
-  }
-  const post = msg => frame.contentWindow?.postMessage(msg, '*')
-
-  // In the viewer the page may also write, as far as the viewer's own role allows.
-  const bridge = reads(id, () => view, () => a.role)
-  Object.assign(bridge.db, {
-    set: (p, data) => api('PUT', at(id, 'd', p), data),
-    update: (p, data, version) => api('PATCH', at(id, 'd', p), data, version),
-    delete: (p, version) => api('DELETE', at(id, 'd', p), null, version),
-  })
-  Object.assign(bridge.artifact, {
-    write: async (files, opt = {}) => {
-      const r = await api('POST', `/a/${id}/v?base=${opt.base ?? seen}`, { files })
-      seen = r.version.n
-      if (!opt.reload) own.add(seen)
-      return { version: seen, files: r.version.files }
-    },
-    rename: async title => void (await api('PATCH', '/a/' + id, { title: String(title).trim().slice(0, 200) || a.title })),
-    live: () => void (live = true),
-  })
-  const unserve = serve(frame, bridge, m => {
-    if (m.canvi === 'open' && /^(https?|mailto):/.test(m.url)) return (link = String(m.url).slice(0, 2000)), drawBar()
-    if (m.canvi === 'saved') return saved(m)
-    if (m.canvi === 'picked') {
-      anchor = m.text
-      railOpen = true
-      drawRail()
-    }
-  })
-
-  const events = new EventSource(`/api/events?a=${id}&here`)
-  events.onmessage = async e => {
-    const ev = JSON.parse(e.data)
-    if (ev.type === 'delete') return go('/')
-    if (ev.type === 'here') return (here = ev.data.filter(l => l !== me.login)), drawBar()
-    if (ev.type === 'doc' && ev.data.path.startsWith('_comments/')) return loadThreads()
-    if (ev.type === 'doc' && ev.data.path.startsWith('_chats/')) {
-      if (!(railOpen && railMode === 'chat')) { chatUnread++; drawBar() }
-      return loadChat(false)
-    }
-    if (ev.type === 'doc') return post({ canvi: 'event', event: ev })
-    const was = a.title
-    a = await api('GET', '/a/' + id)
-    if (a.title !== was) drawSide(id) // renamed, from here or by its own page
-    if (ev.type !== 'version') return drawBar()
-    versions = await api('GET', `/a/${id}/v`)
-    drawBar()
-    if (view.v !== view.head) return // looking at an old version: leave it alone
-    view.head = view.v = a.head
-    if (live) post({ canvi: 'event', event: ev })
-    else if (!own.has(a.head)) load()
-  }
-  stop = () => {
-    events.close()
-    unserve()
-  }
-
-  function drawBar() {
-    if (!view) return // an event can arrive before the first load has finished
-    const old = view.v !== a.head
-    document.title = a.title + ' · Canvi'
-    const last = versions[0]?.actor?.host
-    if (document.activeElement !== title) Object.assign(title, { value: a.title, size: Math.max(4, a.title.length), readOnly: !canEdit() })
-    fill(tools,
-      $('select', { title: 'Versions', onchange: e => load(+e.target.value === a.head ? 0 : +e.target.value) },
-        versions.map(v => $('option', { value: v.n, selected: v.n === view.v, textContent: `v${v.n} · ${ago(v.time)} · ${v.actor?.host || String(v.by).split('@')[0]}${v.msg ? ' · ' + v.msg : ''}` }))),
-      old && canEdit() && $('button', { textContent: 'Restore this version', onclick: async () => {
-        await api('POST', `/a/${id}/v?base=${a.head}&from=${view.v}&msg=${encodeURIComponent('Restored v' + view.v)}`)
-        load()
-      } }),
-      $('span', { className: 'grow' }),
-      here.map(l => $('span', { className: 'who', title: l + ' is here', textContent: l[0].toUpperCase() })),
-      last && $('span', { className: 'dim', textContent: 'last published from ' + last }),
-      $('details', { className: 'pop' }, $('summary', { textContent: saving ? 'Saving…' : 'Save' }),
-        $('div', { className: 'sheet menu' }, ['PNG', 'PDF', 'Print'].map(k => $('button', { textContent: k, disabled: !!saving, onclick: () => saveAs(k.toLowerCase()) })),
-          !a.type && $('a', { href: `/api/a/${id}/f/index.html?v=${view.v}`, download: fileName() + '.html', textContent: 'HTML' }))),
-      a.role === 'owner' && filing(a, b => ((a = b), drawBar(), drawSide(id)), a.archived ? 'Archived' : a.folder || 'Move'),
-      $('details', { className: 'pop transport' }, $('summary', { textContent: 'Export' }),
-        $('div', { className: 'sheet menu' },
-          $('button', { textContent: 'Tailnet backup', onclick: backups }),
-          (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }))),
-        $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
-      $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
-      a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
-    // A page cannot open links itself. The viewer sees where one leads, then decides.
-    fill(note,
-      link && $('div', { className: 'linkbar' }, $('span', { className: 'dim', textContent: 'This page links to' }),
-        $('a', { href: link, target: '_blank', rel: 'noopener noreferrer', textContent: link, onclick: () => setTimeout(() => ((link = ''), drawBar())) }),
-        $('button', { textContent: 'Dismiss', onclick: () => ((link = ''), drawBar()) })))
-  }
-
-  // ---- save: the page draws itself as pictures; this side makes the file.
-  // A page answers only a question that was asked, and whatever it sends is
-  // decoded and drawn again here, so what is saved is a picture and nothing else.
-  const fileName = () => a.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'canvi'
-  const download = (blob, name) => {
-    const link = $('a', { href: URL.createObjectURL(blob), download: name })
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
-  }
-  function saveAs(kind) {
-    post({ canvi: 'save', kind })
-    if (kind === 'print') return drawBar()
-    clearTimeout(saving?.timer)
-    saving = { kind, timer: setTimeout(() => saved({ error: 'the page did not answer' }), 90000) }
-    drawBar()
-  }
-  async function saved(m) {
-    if (!saving) return
-    const { kind, timer } = saving
-    clearTimeout(timer)
-    try {
-      if (m.error || !Array.isArray(m.pics) || !m.pics.length || !m.pics.every(p => p?.blob instanceof Blob && p.blob.size < 1e8)) throw new Error(String(m.error || 'the page sent no picture').slice(0, 200))
-      const pages = []
-      for (const p of m.pics.slice(0, 200)) {
-        const img = await createImageBitmap(p.blob), c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), g = c.getContext('2d')
-        if (kind === 'pdf') (g.fillStyle = '#fff'), g.fillRect(0, 0, c.width, c.height) // a JPEG has no see-through
-        g.drawImage(img, 0, 0)
-        pages.push({ px: c.width, py: c.height, w: Math.min(Math.max(+p.w || c.width, 16), 16384), blob: await new Promise(ok => c.toBlob(ok, kind === 'pdf' ? 'image/jpeg' : 'image/png', .92)) })
-      }
-      if (kind === 'pdf') download(pdf(pages), fileName() + '.pdf')
-      else pages.forEach((p, i) => download(p.blob, fileName() + (pages.length > 1 ? '-' + (i + 1) : '') + '.png'))
-    } catch (e) {
-      alert('Could not save this: ' + e.message)
-    }
-    saving = null
-    drawBar()
-  }
-
-  // ---- comments: documents in the _comments collection
-  const save = (t, data) => api('PUT', `/a/${id}/d/_comments/${t.id}`, data).catch(e => alert(e.message))
-  const say = text => ({ by: me.login, text, time: new Date().toISOString() })
-  function drawCommentsRail() {
-    rail.hidden = !railOpen
-    if (!railOpen) return
-    const box = $('textarea', { placeholder: 'Add a comment…', rows: 2 })
-    fill(rail, 
-      $('div', { className: 'thread' },
-        anchor && $('blockquote', { textContent: anchor }),
-        box,
-        $('div', { className: 'row' },
-          $('button', { textContent: anchor ? 'Pick again' : 'Point at something', onclick: () => post({ canvi: 'pick' }) }),
-          $('span', { className: 'grow' }),
-          $('button', { className: 'go', textContent: 'Comment', onclick: async () => {
-            if (!box.value.trim()) return
-            const tid = Math.random().toString(36).slice(2, 12)
-            await save({ id: tid }, { anchor: anchor ? { text: anchor } : undefined, msgs: [say(box.value.trim())], resolved: false })
-            anchor = ''
-          } }))),
-      threads.map(t => {
-        const d = t.data, reply = $('input', { placeholder: 'Reply…' })
-        const state = { requested: 'Waiting for the agent’s machine', delivered: 'Sent to the agent', failed: 'The agent’s machine could not deliver this. Send it again.' }[d.agent]
-        return $('div', { className: 'thread' + (d.resolved ? ' done' : '') },
-          d.anchor?.text && $('blockquote', { textContent: d.anchor.text, title: 'Show in page', onclick: () => post({ canvi: 'show', text: d.anchor.text }) }),
-          d.msgs.map(m => $('p', {}, $('b', { textContent: (m.agent ? 'Agent via ' : '') + String(m.by).split('@')[0] + ' ' }), String(m.text))),
-          state && $('span', { className: 'dim', textContent: state }),
-          !d.resolved && $('div', { className: 'row' }, reply,
-            $('button', { textContent: 'Reply', onclick: () => reply.value.trim() && save(t, { ...d, msgs: [...d.msgs, say(reply.value.trim())] }) })),
-          $('div', { className: 'row' },
-            $('button', { textContent: d.resolved ? 'Reopen' : 'Resolve', onclick: () => save(t, { ...d, resolved: !d.resolved }) }),
-            $('span', { className: 'grow' }),
-            !d.resolved && canEdit() && $('button', { className: 'go', textContent: 'Send to agent', disabled: !a.subs?.at(-1)?.by, title: a.subs?.at(-1)?.by ? '' : 'No agent session has published this artifact', onclick: () => save(t, { ...d, agent: 'requested' }) })))
-      }))
-  }
-
-  // ---- machine chat: persistent owner-private sessions on the artifact
-  const closeRail = () => { railOpen = false; drawBar(); drawRail() }
-  async function loadChat(pickLatest = false) {
-    if (!canEdit()) return
-    ;[machines, chats] = await Promise.all([api('GET', '/machines'), api('GET', `/a/${id}/chat/`).catch(e => (e.status === 403 ? [] : Promise.reject(e)))])
-    chats.sort((a, b) => b.time.localeCompare(a.time))
-    if (pickLatest && (!chatSession || !chats.some(t => t.id === chatSession))) chatSession = chats[0]?.id || null
-    drawBar(); drawRail()
-  }
-  function drawRail() {
-    rail.hidden = !railOpen
-    rail.classList.toggle('chat', railMode === 'chat')
-    if (!railOpen) return
-    if (railMode === 'comments') return drawCommentsRail()
-    const had = rail.querySelector('.agent-composer')?.value || ''
-    const current = chats.find(t => t.id === chatSession)
-    const box = $('textarea', { className: 'agent-composer', placeholder: current ? 'Ask this machine…' : 'What should your agent do?', rows: 3, disabled: !current && !machines.length })
-    box.value = had
-    const send = async () => {
-      const text = box.value.trim()
-      if (!text) return
-      const now = new Date().toISOString()
-      try {
-        if (current) {
-          await api('PUT', `/a/${id}/d/_chats/${current.id}`, { ...current.data, agent: 'requested', error: '', msgs: [...current.data.msgs, { by: me.login, text, time: now }] })
-          chatSession = current.id
-        } else {
-          const host = rail.querySelector('.machine-select')?.value
-          if (!host) return
-          const sid = Math.random().toString(36).slice(2, 12)
-          const title = text.replace(/\s+/g, ' ').slice(0, 80)
-          await api('PUT', `/a/${id}/d/_chats/${sid}`, { host, owner: me.login, title, agent: 'requested', msgs: [{ by: me.login, text, time: now }] })
-          chatSession = sid
-        }
-        box.value = ''
-        chatUnread = 0
-        await loadChat()
-      } catch (e) { alert('Could not send: ' + e.message) }
-    }
-    box.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } }
-    const session = current?.data
-    const state = { requested: `Waiting for ${session?.host || 'the machine'}`, delivered: `Connected to ${session?.host}`, failed: 'Delivery failed' }[session?.agent]
-    fill(rail,
-      $('div', { className: 'rail-head' }, $('div', {}, $('b', { textContent: 'Agent chat' }), $('span', { className: 'dim', textContent: current ? (session.thread ? 'Dedicated session · ready for another prompt' : 'Starting a dedicated T3 session') : 'A new session on one of your machines' })), $('button', { className: 'quiet icon', title: 'Close chat', textContent: '×', onclick: closeRail })),
-      $('div', { className: 'chat-switch' },
-        $('select', { 'aria-label': 'Chat session', onchange: e => { chatSession = e.target.value || null; drawRail() } },
-          $('option', { value: '', textContent: 'New chat…', selected: !current }),
-          chats.map(t => $('option', { value: t.id, textContent: t.data.title, selected: t.id === chatSession }))),
-        $('span', { className: 'dim', textContent: machines.length ? `${machines.length} online` : 'No machines online', title: machines.map(m => m.host).join(', ') })),
-      current && $('div', { className: 'chat-history' }, session.msgs.map(m => $('div', { className: 'chat-msg' + (m.agent ? ' agent' : '') },
-        $('div', { className: 'chat-by', textContent: m.agent ? 'Agent' : 'You', title: m.time }),
-        $('div', { className: 'chat-text', textContent: m.text }))),
-        state && $('div', { className: 'chat-status' + (session.agent === 'failed' ? ' error' : ''), textContent: state }),
-        session.error && $('div', { className: 'chat-error', textContent: session.error }),
-        session.agent === 'failed' && $('button', { textContent: 'Try delivery again', onclick: () => api('PUT', `/a/${id}/d/_chats/${current.id}`, { ...session, agent: 'requested', error: '' }).then(() => loadChat()) })),
-      !current && $('div', { className: 'chat-new' },
-        $('label', { textContent: 'Machine' }),
-        $('select', { className: 'machine-select', 'aria-label': 'Machine' }, machines.map(m => $('option', { value: m.host, textContent: m.host }))),
-        !machines.length && $('p', { className: 'dim', textContent: 'No online machines. Run `canvi node --project DIR` on a machine with T3 to make it available.' }),
-        $('p', { className: 'dim', textContent: 'This starts a dedicated T3 thread on the selected machine. Your prompt and its replies stay on this artifact.' })),
-      $('div', { className: 'chat-compose' }, box,
-        $('div', { className: 'row' }, $('span', { className: 'dim grow', textContent: 'Ctrl/⌘ + Enter to send' }), $('button', { className: 'go', textContent: current ? 'Send to ' + session.host : 'Start chat', disabled: !current && !machines.length, onclick: send }))))
-  }
-
-  // ---- static site publishing: export here, deploy explicitly with your own credentials
-  function publishSite() {
-    const dlg = $('dialog', { className: 'dialog transport-dialog' })
-    const typed = a.type === 'doc' || a.type === 'sheet'
-    fill(dlg,
-      $('h3', { textContent: 'Publish a static site' }),
-      $('p', { textContent: typed ? `This exports ${a.type === 'doc' ? 'the document and its media' : 'the current sheet and formulas'} as a read-only site, with no Canvi API or login required.` : 'Download the exact files of this page, ready for any static host.' }),
-      $('a', { className: 'go download-site', href: `/api/a/${id}/site.zip?v=${view.v}`, download: `${fileName()}-v${view.v}.zip`, textContent: `Download site.zip · v${view.v}` }),
-      $('h4', { textContent: 'GitHub Pages' }),
-      $('p', { className: 'dim', textContent: 'With gh authenticated on your machine. Only the chosen Pages branch is updated; nothing is force-pushed.' }),
-      commandRow(`canvi site github ${id} --repo OWNER/REPO`, 'Publish this artifact with your GitHub account'),
-      $('h4', { textContent: 'Cloudflare Pages' }),
-      commandRow(`canvi site export ${id} --dir site`, 'Download this static site into a folder'),
-      commandRow('npx wrangler pages deploy site --project-name PROJECT', 'Deploy the exported folder with your Cloudflare account'),
-      $('h4', { textContent: 'Netlify or another host' }),
-      $('p', { className: 'dim', textContent: 'Unzip the download and drop the folder on Netlify Drop, or serve it with any static web server. Version history and agent chat remain in Canvi.' }),
-      $('div', { className: 'row' }, $('span', { className: 'grow' }), $('button', { textContent: 'Done', onclick: () => dlg.close() })))
-    dlg.addEventListener('close', () => dlg.remove())
-    document.body.append(dlg)
-    dlg.showModal()
-  }
-
-  // ---- sharing: the owner sets tailnet-wide access and per-person roles
-  function share() {
-    const dlg = $('dialog', { className: 'dialog' })
-    const patch = async body => ((a = await api('PATCH', '/a/' + id, body)), draw())
-    const roles = (value, onchange) => $('select', { onchange }, ['view', 'comment', 'interact', 'edit'].map(r => $('option', { value: r, textContent: r, selected: r === value })))
-    const draw = () => {
-      const who = $('input', { placeholder: 'tailnet login (email)' }), as = roles('view')
-      fill(dlg, 
-        $('h3', { textContent: `Share “${a.title}”` }),
-        $('label', { className: 'row' }, 'Everyone on the tailnet', $('span', { className: 'grow' }),
-          $('select', { onchange: e => patch({ access: e.target.value }) },
-            $('option', { value: 'private', textContent: 'no access', selected: a.access === 'private' }),
-            $('option', { value: 'tailnet', textContent: 'can view', selected: a.access === 'tailnet' }))),
-        $('div', { className: 'row' }, $('span', { className: 'hush', textContent: a.owner }), $('span', { className: 'grow' }), $('span', { className: 'dim', textContent: 'owner' })),
-        Object.entries(a.grants || {}).map(([login, r]) => $('div', { className: 'row' }, $('span', { className: 'hush', textContent: login }), $('span', { className: 'grow' }),
-          roles(r, e => patch({ grants: { [login]: e.target.value } })),
-          $('button', { textContent: 'Remove', onclick: () => patch({ grants: { [login]: null } }) }))),
-        $('div', { className: 'row' }, who, as, $('button', { className: 'go', textContent: 'Add', onclick: () => who.value.trim() && patch({ grants: { [who.value.trim()]: as.value } }) })),
-        $('div', { className: 'row' }, $('input', { className: 'hush', value: a.url, readOnly: true }), $('button', { textContent: 'Copy link', onclick: () => navigator.clipboard?.writeText(a.url) })),
-        $('div', { className: 'row' }, $('span', { className: 'grow' }), $('button', { textContent: 'Done', onclick: () => dlg.close() })))
-    }
-    draw()
-    dlg.addEventListener('close', () => (dlg.remove(), drawBar()))
-    document.body.append(dlg)
-    dlg.showModal()
-  }
-
-  await load()
-  await loadThreads()
-  canEdit() && await loadChat(true)
-}
+// Shared with the on-demand artifact viewer.
+export { $, keep, fill, main, me, fresh, api, ago, at, reads, serve, go, nav, toggle, DOTS, closeMenu, drawSide, filing, commandRow, backups }

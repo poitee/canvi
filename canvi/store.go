@@ -11,7 +11,6 @@ package main
 // One process owns the directory; one lock orders all writes.
 
 import (
-	"bufio"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,13 +21,12 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"maps"
+	"iter"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,26 +73,28 @@ type Sub struct {
 }
 
 type Meta struct {
-	ID       string            `json:"id"`
-	Title    string            `json:"title"`
-	Owner    string            `json:"owner"`
-	Access   string            `json:"access"` // "private" or "tailnet"
-	Grants   map[string]string `json:"grants,omitempty"`
-	Type     string            `json:"type,omitempty"`
-	Folder   string            `json:"folder,omitempty"`   // where its owner keeps it; a folder is this name and nothing more
-	Archived bool              `json:"archived,omitempty"` // out of the list, and still found by a search
-	Head     int               `json:"head"`
-	Subs     []Sub             `json:"subs,omitempty"`
-	Created  time.Time         `json:"created"`
-	Updated  time.Time         `json:"updated"`
+	GrantVersion int               `json:"grantVersion,omitempty"`
+	ID           string            `json:"id"`
+	Title        string            `json:"title"`
+	Owner        string            `json:"owner"`
+	Access       string            `json:"access"` // "private" or "tailnet"
+	Grants       map[string]string `json:"grants,omitempty"`
+	Type         string            `json:"type,omitempty"`
+	Folder       string            `json:"folder,omitempty"`   // where its owner keeps it; a folder is this name and nothing more
+	Archived     bool              `json:"archived,omitempty"` // out of the list, and still found by a search
+	Head         int               `json:"head"`
+	Subs         []Sub             `json:"subs,omitempty"`
+	Created      time.Time         `json:"created"`
+	Updated      time.Time         `json:"updated"`
 }
 
 type Doc struct {
-	ID   string          `json:"id"`
-	V    int             `json:"v"`
-	Data json.RawMessage `json:"data"`
-	By   string          `json:"by"`
-	Time time.Time       `json:"time"`
+	ThreadStart *time.Time      `json:"threadStart,omitempty"`
+	ID          string          `json:"id"`
+	V           int             `json:"v"`
+	Data        json.RawMessage `json:"data"`
+	By          string          `json:"by"`
+	Time        time.Time       `json:"time"`
 }
 
 type Event struct {
@@ -108,46 +108,99 @@ type Event struct {
 }
 
 type Store struct {
-	dir   string
-	mu    sync.RWMutex
-	key   []byte
-	evs   []Event
-	log   *os.File
-	subs  map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
-	text  map[string][2]string  // what a search reads of each artifact, until it changes
-	subMu sync.Mutex
+	catalog     metadataCatalog
+	waiters     map[chan struct{}]reviewInterest
+	dir         string
+	mu          sync.RWMutex
+	key         []byte
+	evs         []Event
+	log         *os.File
+	subs        map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
+	searchCache searchCache
+	subMu       sync.Mutex
 }
 
+// Opening an existing store must never reset its signing key or event
+// cursor. Check both before creating anything inside the data directory.
 func Open(dir string) (*Store, error) {
-	s := &Store{dir: dir, subs: map[chan Event]string{}, text: map[string][2]string{}}
-	for _, d := range []string{"blobs", "a"} {
-		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
-			return nil, err
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	kp, lp := filepath.Join(dir, "key"), filepath.Join(dir, "events.jsonl")
+	key, ke := os.Lstat(kp)
+	log, le := os.Lstat(lp)
+	fresh := os.IsNotExist(ke) && os.IsNotExist(le)
+	if !fresh {
+		if ke != nil || !key.Mode().IsRegular() || key.Size() != 32 {
+			return nil, errors.New("missing or invalid signing key, check the data directory and restore a verified copy")
+		}
+		if le != nil || !log.Mode().IsRegular() {
+			return nil, errors.New("missing or invalid events.jsonl, check the data directory and restore a verified copy")
 		}
 	}
-	kp := filepath.Join(dir, "key")
-	if s.key, _ = os.ReadFile(kp); len(s.key) != 32 {
-		s.key = make([]byte, 32)
-		rand.Read(s.key)
-		if err := os.WriteFile(kp, s.key, 0o600); err != nil {
-			return nil, err
+	for _, name := range []string{"a", "blobs"} {
+		p := filepath.Join(dir, name)
+		info, err := os.Lstat(p)
+		if fresh && os.IsNotExist(err) {
+			continue
 		}
-	}
-	lp := filepath.Join(dir, "events.jsonl")
-	if f, err := os.Open(lp); err == nil {
-		sc := bufio.NewScanner(f)
-		sc.Buffer(nil, 4<<20)
-		for sc.Scan() {
-			var e Event
-			if json.Unmarshal(sc.Bytes(), &e) == nil {
-				s.evs = append(s.evs, e)
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("missing or invalid store directory %q", name)
+		}
+		if fresh || name == "a" && log.Size() == 0 {
+			entries, err := os.ReadDir(p)
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) > 0 {
+				return nil, errors.New("existing data without a complete event log, restore a verified copy")
 			}
 		}
-		f.Close()
+	}
+	s := &Store{dir: dir, subs: map[chan Event]string{}}
+	flags := os.O_APPEND | os.O_RDWR
+	if fresh {
+		for _, name := range []string{"pins", "workflows", "context", "review-audit.jsonl"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+				return nil, errors.New("existing workspace without a signing key or event log, restore a verified copy")
+			}
+		}
+		for _, name := range []string{"a", "blobs"} {
+			if err := os.MkdirAll(filepath.Join(dir, name), 0700); err != nil {
+				return nil, err
+			}
+		}
+		s.key = make([]byte, 32)
+		rand.Read(s.key)
+		f, err := os.OpenFile(kp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		_, err = f.Write(s.key)
+		if err == nil {
+			err = f.Sync()
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	} else {
+		var err error
+		s.key, err = os.ReadFile(kp)
+		if err != nil || len(s.key) != 32 {
+			return nil, errors.New("could not read the original signing key")
+		}
 	}
 	var err error
-	s.log, err = os.OpenFile(lp, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	return s, err
+	s.log, err = os.OpenFile(lp, flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.readHistory(s.log); err != nil {
+		s.log.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // ---- helpers
@@ -237,18 +290,6 @@ func (s *Store) Meta(id string) (*Meta, error) {
 	return &m, readJSON(filepath.Join(s.adir(id), "meta.json"), &m)
 }
 
-func (s *Store) List() []*Meta {
-	var out []*Meta
-	ents, _ := os.ReadDir(filepath.Join(s.dir, "a"))
-	for _, e := range ents {
-		if m, err := s.Meta(e.Name()); err == nil {
-			out = append(out, m)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
-	return out
-}
-
 func (s *Store) Create(m *Meta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -266,6 +307,7 @@ func (s *Store) saveMeta(m *Meta, ev, by string) error {
 	if err := writeJSON(filepath.Join(s.adir(m.ID), "meta.json"), m); err != nil {
 		return err
 	}
+	s.catalog.saved(m)
 	s.emit(Event{A: m.ID, Type: ev, By: by, Data: map[string]any{"head": m.Head, "title": m.Title}})
 	return nil
 }
@@ -278,6 +320,9 @@ func (s *Store) Update(id, by string, fn func(*Meta)) (*Meta, error) {
 	if err != nil {
 		return nil, err
 	}
+	if role(m, by) < rank["edit"] {
+		return nil, errNotFound
+	}
 	fn(m)
 	return m, s.saveMeta(m, "meta", by)
 }
@@ -289,8 +334,13 @@ func (s *Store) Delete(id, by string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.RemoveAll(s.adir(id)); err != nil {
+		s.catalog = metadataCatalog{} // a partial removal needs a fresh scan
+		return err
+	}
+	s.catalog.removed(id)
 	s.emit(Event{A: id, Type: "delete", By: by, Was: m})
-	return os.RemoveAll(s.adir(id))
+	return nil
 }
 
 func (s *Store) Version(id string, n int) (*Version, error) {
@@ -333,15 +383,16 @@ func splitRef(ref string) (string, int, bool) {
 }
 
 type Commit struct {
-	Base  int // the head the writer last saw; -1 skips the check
-	Keep  bool
-	Put   map[string]File
-	Rm    []string
-	Layer string
-	Caps  []string
-	Msg   string
-	By    string
-	Actor map[string]string
+	Title, Folder *string // optional changes published with this version
+	Base          int     // the head the writer last saw; -1 skips the check
+	Keep          bool
+	Put           map[string]File
+	Rm            []string
+	Layer         string
+	Caps          []string
+	Msg           string
+	By            string
+	Actor         map[string]string
 }
 
 // Commit writes a new version and moves the head to it, only if the head is
@@ -349,9 +400,29 @@ type Commit struct {
 func (s *Store) Commit(id string, c Commit) (*Version, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.commitLocked(id, c)
+}
+
+func (s *Store) commitLocked(id string, c Commit) (*Version, error) {
 	m, err := s.Meta(id)
 	if err != nil {
 		return nil, err
+	}
+	if role(m, c.By) < rank["edit"] {
+		return nil, errNotFound
+	}
+	if c.Folder != nil {
+		if m.Owner != c.By {
+			return nil, errNotFound
+		}
+		f, valid := folderName(*c.Folder)
+		if !valid {
+			return nil, fmt.Errorf("%w: a folder is a name of one line, 100 bytes at most", errInvalid)
+		}
+		m.Folder = f
+	}
+	if c.Title != nil {
+		m.Title = *c.Title
 	}
 	v := &Version{N: m.Head + 1, Time: time.Now().UTC(), By: c.By, Actor: c.Actor, Msg: c.Msg,
 		Base: c.Layer, Caps: c.Caps, Files: map[string]File{}}
@@ -409,15 +480,30 @@ func (s *Store) GetDoc(id, p string) (*Doc, error) {
 
 func (s *Store) ListDocs(id, coll string) []*Doc {
 	out := []*Doc{}
-	ents, _ := os.ReadDir(filepath.Join(s.adir(id), "d", coll))
-	for _, e := range ents {
-		if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
-			if d, err := s.GetDoc(id, coll+"/"+name); err == nil {
-				out = append(out, d)
-			}
+	for d, err := range s.docs(id, coll) {
+		if err == nil {
+			out = append(out, d)
 		}
 	}
 	return out
+}
+
+// Let bounded readers stop without opening the rest of a collection.
+func (s *Store) docs(id, coll string) iter.Seq2[*Doc, error] {
+	return func(yield func(*Doc, error) bool) {
+		ents, err := os.ReadDir(filepath.Join(s.adir(id), "d", coll))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			yield(nil, err)
+			return
+		}
+		for _, e := range ents {
+			if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
+				if !yield(s.GetDoc(id, coll+"/"+name)) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // PutDoc writes a document. ifv >= 0 must equal the stored version (0 means
@@ -427,6 +513,11 @@ func (s *Store) PutDoc(id, p string, data json.RawMessage, ifv int, merge bool, 
 	check func(old, new json.RawMessage) error) (*Doc, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putDocLocked(id, p, data, ifv, merge, by, check)
+}
+
+func (s *Store) putDocLocked(id, p string, data json.RawMessage, ifv int, merge bool, by string,
+	check func(old, new json.RawMessage) error) (*Doc, error) {
 	old, err := s.GetDoc(id, p)
 	if err != nil && err != errNotFound {
 		return nil, err
@@ -450,6 +541,10 @@ func (s *Store) PutDoc(id, p string, data json.RawMessage, ifv int, merge bool, 
 		}
 	}
 	d := &Doc{ID: path.Base(p), V: old.V + 1, Data: data, By: by, Time: time.Now().UTC()}
+	if old.V > 0 && strings.HasPrefix(p, "_comments/") {
+		created := old.threadStart()
+		d.ThreadStart = &created
+	}
 	if data == nil {
 		if old.V == 0 {
 			return nil, errNotFound
@@ -458,7 +553,10 @@ func (s *Store) PutDoc(id, p string, data json.RawMessage, ifv int, merge bool, 
 	} else {
 		err = writeJSON(s.docPath(id, p), d)
 	}
-	s.emit(Event{A: id, Type: "doc", By: by, Data: map[string]any{"path": p, "v": d.V, "deleted": data == nil, "data": data}})
+	if err != nil {
+		return nil, err
+	}
+	s.emit(Event{A: id, Type: "doc", By: by, Data: docEvent{Path: p, V: d.V, Deleted: data == nil, Data: data}})
 	return d, err
 }
 
@@ -488,62 +586,35 @@ func prose(s string) string {
 	return html.UnescapeString(b.String() + s)
 }
 
-// Text is what a search reads of an artifact: the words in its own files and
-// in the documents every viewer may read, as written and in lower case. It is
-// read once and kept until the artifact changes.
-func (s *Store) Text(id string) (string, string) {
-	s.mu.RLock() // every change is made under the lock, so none lands between the reading and the keeping
-	defer s.mu.RUnlock()
-	s.subMu.Lock()
-	t, ok := s.text[id]
-	s.subMu.Unlock()
-	if ok {
-		return t[0], t[1]
-	}
-	var b strings.Builder
-	if m, err := s.Meta(id); err == nil {
-		v, _ := s.Version(id, m.Head)
-		for _, p := range slices.Sorted(maps.Keys(v.Files)) {
-			if f := v.Files[p]; textRe.MatchString(p) && f.Size <= maxDoc && b.Len() < maxText {
-				raw, _ := os.ReadFile(s.BlobPath(f.Hash))
-				if strings.Contains(strings.ToLower(path.Ext(p)), "htm") {
-					raw = []byte(prose(string(raw)))
-				}
-				b.WriteString(string(raw) + "\n")
-			}
-		}
-	}
-	root := filepath.Join(s.adir(id), "d")
-	filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
-		var d Doc
-		if rel, _ := filepath.Rel(root, p); err != nil {
-			return nil
-		} else if e.IsDir() && (strings.HasPrefix(rel, "_") || rel == "users") {
-			return filepath.SkipDir // the system's collections, and what each person keeps to themselves
-		} else if !e.IsDir() && b.Len() < maxText && readJSON(p, &d) == nil {
-			b.WriteString(string(d.Data) + "\n")
-		}
-		return nil
-	})
-	said := strings.Join(strings.Fields(b.String()), " ")
-	said = strings.ToValidUTF8(said[:min(len(said), maxText)], "")
-	t = [2]string{said, strings.ToLower(said)}
-	s.subMu.Lock()
-	s.text[id] = t
-	s.subMu.Unlock()
-	return t[0], t[1]
-}
-
 // ---- events
 
 func (s *Store) emit(e Event) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
 	e.Seq, e.Time = len(s.evs)+1, time.Now().UTC()
-	s.evs = append(s.evs, e)
-	delete(s.text, e.A)
+	history := e
+	if d, ok := e.Data.(docEvent); ok {
+		d.Data = nil
+		history.Data = d
+	}
+	s.evs = append(s.evs, history)
+	s.searchCache.forget(e.A)
 	if b, err := json.Marshal(e); err == nil {
 		s.log.Write(append(b, '\n'))
+	}
+	if e.Type == "doc" && len(s.waiters) > 0 {
+		data := e.Data.(docEvent)
+		for ch, key := range s.waiters {
+			if e.A == key.board && (data.Path == key.target || data.Path == key.evidence) {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+	if e.Type == "meta" || e.Type == "delete" || e.Type == "version" {
+		s.signalReviewsLocked(e.A, "")
 	}
 	s.cast(e)
 }
@@ -587,7 +658,8 @@ func (s *Store) Subscribe(seq int, here string) ([]Event, chan Event) {
 		seq = len(s.evs)
 	}
 	s.castHere(here)
-	return append([]Event(nil), s.evs[seq:]...), ch
+	// Entries are immutable. Readers may only traverse their own snapshot.
+	return s.evs[seq:len(s.evs):len(s.evs)], ch
 }
 
 func (s *Store) Unsubscribe(ch chan Event) {

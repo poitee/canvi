@@ -45,6 +45,7 @@
       b = { name: $('span'), host: $('div', { className: 'surface' }), rev: 0 }
       b.label = $('div', { className: 'label' }, b.name, $('button', { className: 'go', title: 'Play from here', ariaLabel: 'Play from here', onpointerdown: e => e.stopPropagation(), onclick: () => playFrom(name), innerHTML: PLAY }))
       b.el = $('div', { className: 'board' }, b.label, b.host)
+      b.host.dataset.canviId = name
       b.root = b.host.attachShadow({ mode: 'open' })
       world.append(b.el)
       boards.set(name, b)

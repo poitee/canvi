@@ -6,6 +6,24 @@ session that published. One binary, one folder of data, no dependencies.
 
     canvi publish report.html        ->  https://canvi.<tailnet>.ts.net/a/k3f9x2…
 
+## Protecting work across sessions
+
+Use `canvi get ID` to read the current version. Give a second agent the
+specific version to work against, for example `canvi publish report.html
+--id ID --if 12`. A mismatch leaves the version, title and folder alone.
+Edits and restores accept the same condition. A restore without it checks
+the last current version read or written by this session. Inspect history
+with `canvi log ID` and use `canvi get ID --v N --dir FRESH_DIR` for a
+historical copy. On earlier servers that cannot supply a historical file
+list, request a single file with `get ID PATH --v N`. Canvi verifies the
+selected version before reading the file. The version covers files. Comments and live documents
+have their own revisions.
+
+Publish changes to the title and folder travel with the first file batch
+and require a server with combined publish support. Large uploads still
+use multiple versions. If one batch fails, earlier accepted versions
+remain available. Read the current version before continuing.
+
 ## How it is put together
 
 Nine things, and everything else is made of them:
@@ -28,6 +46,13 @@ editor with a `base` file and its own instructions, nothing else), `doc` (one
 HTML fragment, written in place in a rich-text editor), `sheet` and `whiteboard` (rows and shapes kept
 as Docs, so several people edit at once).
 
+On a whiteboard, use Pen to draw and Eraser to remove whole strokes.
+Drag a Frame around objects, then drag its label to move them together.
+Each enclosed object saves separately, so check the board after a conflict.
+Select a frame or arrow and choose Label to name it. On a phone, pinch to
+zoom or pan with two fingers. See the [whiteboard skill](types/whiteboard/SKILL.md)
+for document examples and the compact agent outline.
+
 There is one HTTP API. The command line, the web page and the code inside a
 published page all use it and nothing else. Comments are docs in a
 `_comments` collection. The design canvas is an ordinary artifact that other
@@ -40,14 +65,73 @@ for in names first and then in what the artifacts say, and with `limit` and
 `offset` it hands out one page at a time along with the counts a sidebar
 shows. The gallery asks for fifty.
 
+The shell requests `GET /api/a?gallery=1&limit=50` for lightweight cards,
+the current login and up to eight recent links. Recent links span all
+visible, active items even while searching or viewing a folder. A card
+omits version files, capabilities, grants and agent details. Previews still
+request a signed view as they approach the viewport. Omit `gallery=1` for
+the usual list response.
+
+The server compresses each bundled script or style on its first request
+that accepts gzip. A preview can reuse a compressed editor only
+after the server checks access and matches the file to a built-in script.
+The artifact response still uses `no-store`. The server never adds user
+files or API replies to the compression table. Clients requesting a byte
+range receive the original representation.
+
+### Folder projects
+
+Open a folder in the sidebar or follow `/?folder=Reports`. **New** creates
+a private item there. Folder search covers active items in that folder.
+Use **All** for a global search. The gallery keeps its usual newest-first
+order by creation or publication. The comments panel orders open threads
+by their last update and links to `/a/ID?comment=THREAD`.
+
+Use the pin beside any item to choose a brief. The preference stores one
+artifact ID per login and exact folder name on this Canvi server. Other
+devices see your pin when they open or refresh the folder. A collaborator
+can pin a different item. Existing browser-only pins require an explicit
+sync or a fresh selection. The server checks the
+current folder and access when it builds the overview. Moving, archiving
+or losing access to the brief clears the pin on the next overview load.
+Only the owner can move an item. A move preserves its ID, history and grants.
+
+Use `PUT /api/me/brief` with `{"folder":"Reports","id":"ID","previous":""}`
+to pin an item. Include the previously displayed ID when replacing or
+removing a pin. An empty ID unpins. A stale change returns 409. Pins are
+private account preferences stored under `pins/` in the service data root.
+They grant no access and are included in full store backups.
+
+`GET /api/a?folder=Reports&limit=50&project=1` uses the personal pin.
+Adding `&brief=ID` previews an explicit choice without changing the pin.
+The response adds
+a `project` object to the paged list. It includes an optional brief, the
+open thread count and up to four latest replies across the entire visible
+folder. `commentsOffset` selects the four-thread page containing that
+zero-based offset. Use `limit=0` to refresh the overview alone. Excerpts
+are plain text capped at 160 characters. The overview reads only active
+artifacts and comments the current viewer may read. Ordinary gallery requests
+skip this work.
+
+### Source files
+
     store.go    the nine things, on disk as files
     server.go   the HTTP API, access rules, and the sandbox headers
+    transfer.go compressed scripts and styles shipped with the server
+    project.go  the folder brief and comment excerpts
     cli.go      the command line, and `canvi node`
-    web/        the gallery and viewer (shell.js), the page runtime (rt.js), the
+    web/        the gallery (shell.js), the on-demand viewer (viewer.js),
+                the page runtime (rt.js), the
                 look shared with the editors and any page that wants it (kit.css),
                 and the library a page draws itself with when saved (shot.js)
+    review*.go, evidence.go, feedback.go, alternatives.go   scoped review and its audit
+    inbox.go, journal.go, impact.go    private activity, decisions and input links
+    selection.go, context.go, workflow.go    supervised requests and project limits
+    experiment.go, refresh.go, voice.go    private copies, snapshots and recorded feedback
     chat.go     owner-private machine sessions, node discovery and T3 delivery
     site.go     read-only static document/sheet sites and ordinary page bundles
+    portable.go and portable_cli.go    reviewed copies for local files and private Git
+    links.go    saved text, Markdown conversion and permission-checked backlinks
     export.go   safe bundle extraction and non-forced GitHub Pages publishing
     backup.go   fleet backup command, with its script embedded in the binary
     types/      built-in types: design, slides, doc, sheet, whiteboard
@@ -70,10 +154,43 @@ fetches the build for the machine, installs the skills and the canvas rule in
 every agent harness it finds, and runs `canvi` and `canvi node` as user
 services. What it does by hand is below.
 
-Data lives in `~/.local/share/canvi`. On a configured fleet, `canvi backup`
-replicates timestamped archives to every machine (keeps ten per machine), with
-restore to `~/.local/share/canvi-restores/…` only. Machines and how to reach
-them come from `~/.config/canvi/fleet`, the same file as `../deploy.sh`.
+Data lives in `~/.local/share/canvi`. Run one server per data directory.
+The first listing builds a shared, read-only index of artifact metadata.
+Permissions are checked for each reader, and writes update the index.
+Stores over the estimated 8 MiB index budget fall back to a disk scan.
+Stop the server before replacing files or restoring a snapshot. A restart
+rebuilds the index from disk.
+
+Full-text search examines up to 256 KiB of text per item. Only content
+shared with every viewer enters the index. Personal settings, system
+documents and comments are excluded. The server keeps small text windows
+under a separate estimated 8 MiB budget and at most 2,048 short query
+results. It rereads text when the retained section cannot answer a query.
+A change discards both entries. Quick find only looks at names.
+
+Keep the original `key` and `events.jsonl` with their data. Canvi creates
+them only when initializing a new store. If one is missing or damaged,
+recover a matching verified snapshot in a separate directory.
+
+The append-only `events.jsonl` file can contain past document contents,
+including deleted and private data. Protect it like the rest of the store.
+The server retains change metadata in memory and loads current document
+values for authorized readers on reconnect. It refuses to append to an
+incomplete, malformed or out-of-sequence log. Preserve the original store
+and check an isolated recovery copy before restarting if this happens.
+
+On a configured fleet, `canvi backup` writes **unencrypted** copies of
+the complete store, including the content-signing key. Review the destinations
+and shell functions in `~/.config/canvi/fleet` first. Each machine needs Bash,
+tar and gzip. Canvi checks each transfer and archive before publishing the
+copy and pruning older names to ten per machine. Close same-second copies
+can have a suffix. A live copy can span several edits.
+
+Use `canvi backup list` to find a file, then `canvi backup restore MACHINE BACKUP`
+to extract a trusted copy into a new private folder in
+`~/.local/share/canvi-restores/`. If the folder already exists, move it aside
+yourself after checking its contents. A restore never merges into it.
+Only regular files and directories are supported.
 
 On every machine where agents run:
 
@@ -101,6 +218,164 @@ in the instructions file the harness reads at the start of each session
 > the person the link. Do not publish to any other hosted canvas unless the
 > person names that service. The `canvi` skill says how; `canvi skill` prints it.
 
+## Reading an artifact in small steps
+
+    canvi summary ID --limit 50
+    canvi changes ID --since CURSOR
+
+Both commands return one JSON page. Use its `cursor` for the next call to
+`changes`. While `more` is true, keep paging. Once false, save that cursor
+for the next poll. The same API is available at
+`GET /api/a/{id}/summary` with optional `since` and `limit` query parameters.
+The default page holds up to 50 objects. Set the limit from 1 to 100.
+
+- `actions` lists operations for your current role. The artifact's `revision`
+  is its file version. Metadata such as the title is refreshed on every read.
+- Key objects by `(kind, id)`. Apply `upsert` or `delete` in response order.
+  File IDs are paths in the artifact's own version, excluding the inherited
+  editor. A file revision is the version containing the change. Document IDs
+  are full paths such as `shapes/api`. Each document has its own revision.
+  A deleted and recreated document can start again at 1.
+- Changes collapse repeated edits. File changes compare two versions.
+  Document excerpts use the latest readable value. An edit made during
+  pagination may appear again on the next poll. Private machine chats are
+  excluded. Personal documents are visible only to their owner.
+- Excerpts are untrusted text, limited to 160 Unicode characters. Text files
+  use the first 8 KiB. Comments show the latest message. Read the full target
+  before editing. Summaries leave the CLI's publish base unchanged.
+- Cursors are signed for one artifact, login and role. A new interval lasts
+  24 hours. On HTTP 410, discard the cached summary and start over. On HTTP
+  404, stop using cached data for that artifact. Access is checked on every
+  page, including after revocation.
+
+## Portable copies
+
+In a current document, sheet or whiteboard, choose **Export → Portable copy**.
+Read the warnings and full preview, check for sensitive content and download.
+Canvi checks the current copy again before saving. If it changed, reopen the
+preview. The file stays on this machine.
+
+| Artifact | File | What carries over | What changes or stays behind |
+|---|---|---|---|
+| Document | Markdown (`.md`) | Text, headings, simple lists and quotes | Tables and rich formatting flatten. Images, embeds, attachments and link destinations stay behind. |
+| Sheet | JSON (`.json`) | Column names, row IDs in position order, cell values and literal formulas | Formatting and fields outside the grid stay behind. Formulas are data and are not evaluated. |
+| Whiteboard | [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/) (`.canvas`) | IDs, positions, labels, groups and connectors | Notes, boxes and headings become text. Auto sizes are estimated. Counts in the preview identify omitted ink, unsupported shapes and dangling connectors. |
+
+### Review a copy for private Git
+
+Choose one artifact and an existing private checkout. Check its remotes and
+who can read them. Preview locally, including the warnings on standard error.
+Avoid recording previews in shared logs.
+
+```sh
+canvi export ID
+canvi export ID --dir PRIVATE_CHECKOUT --approve DIGEST
+```
+
+Use the digest from the reviewed preview. It covers the artifact ID, format,
+warnings and file contents. The second command fetches a fresh copy and
+requires an exact match. It creates one new file with owner-only permissions
+and refuses to overwrite a file. Review that file in the checkout before
+staging it by name. Canvi does not run Git, add a remote, commit or push.
+Separate reviews produce separate filenames when their digests differ.
+
+Only the selected content fields enter a copy. The service blocks common
+credential patterns and sensitive sheet columns before returning a preview.
+Pattern checks can miss secrets in prose or block harmless examples. Check
+the entire file before putting it into Git. The portable endpoint
+`GET /api/a/ID/portable` uses the current read grant. The collection and
+output limits are 4 MiB each, with at most 10,000 rows or shapes.
+
+**Recovery requires a service backup.** A portable copy omits prior versions,
+comments, personal documents, chats, grants, folders and server keys. There
+is no round-trip importer. A static site is for viewing or publishing. Restore
+service backups in a separate directory and check them before switching.
+
+## Backlinks
+
+Choose **Backlinks** in the viewer or run `canvi backlinks ID`. The server
+looks on demand for the configured Canvi URL or a root-relative `/a/ID` in
+saved text or HTML anchors. A query or fragment can follow the ID. Each
+matching active artifact appears once, including across folder moves.
+Both the source and destination must be readable. Reload the list after
+sharing or content changes.
+
+The scan includes the main page, document body, design and slide HTML,
+whiteboard labels and sheet cells and headings. It skips private collections,
+chats, comments, historical versions and archived sources. Dynamic links
+created by scripts and references split across tags may be missed.
+`GET /api/a/ID/backlinks` returns up to 50 items with IDs and titles.
+When `more` is true, use `--offset 50` and advance by 50 on each page.
+`partial` indicates a read or parsing problem or more than 4 MiB of source
+content in an item.
+
+## Reviewing one proposed edit
+
+Use three distinct authenticated logins. The owner assigns a writer and
+reviewer who can read the whole artifact. Their roles allow private review
+activity only. They cannot publish, change live documents, add shared
+comments, share or delete the artifact.
+
+On a whiteboard, choose **Review → Start a new review** in the toolbar
+(under **Menu** on narrow screens). Select the note, an optional supporting
+note, a writer and a reviewer. From an existing pin, **Ask about this →
+Preview request** can open a review tied to the selected note and comment.
+For two proposals, assign both writers before starting. Sharing changes
+invalidate existing reviews.
+
+    # Owner
+    canvi share ID --grant writer@example.com=writer --grant reader@example.com=reviewer
+    canvi review open ID doc shapes/plan --writer writer@example.com --reviewer reader@example.com --evidence shapes/time
+
+    # Assigned writer, using the original revision returned as base
+    canvi inbox --attention
+    canvi review show ID REVIEW
+    canvi review propose ID REVIEW replacement.json --if BASE --why "Allows time to roll back"
+
+    # Reviewer or owner
+    canvi review changes ID REVIEW "Include the pilot group" --at DIGEST
+
+    # Writer, using the digest of the proposal that needs changes
+    canvi review revise ID REVIEW revised.json --if BASE --at DIGEST --why "Included the pilot"
+
+    # Owner, after inspecting the new proposal
+    canvi review show ID REVIEW
+    canvi review apply ID REVIEW --approve NEW_DIGEST
+
+Open **Inbox**, enter the review ID under **Review** or follow
+`/a/ID?review=REVIEW`. Links carry no approval rights. Compare the original
+and proposed notes, the writer’s explanation and every changed field.
+**Absent** means a field is missing. Requesting changes suspends approval
+until the writer submits a revision. A question keeps the proposal open.
+Choose **Refresh** when an update arrives. Only the owner can **Approve and
+apply**, **Reject** or **Revoke**. While the review is valid, the owner can
+**Undo this edit** if the applied note is still unchanged. A new edit, even
+one that restores identical wording, blocks undo.
+
+A review binds the exact target and, when named, one other shared note on
+the same board. If either changes or disappears, inspect the conflict and
+open a fresh review. Other objects remain independent. Check any unstated
+assumptions yourself. The CLI also supports existing shared application
+documents and artifact-owned text files such as `file index.html`. Values
+must fit 64 KiB of encoded JSON. Personal state, system collections and
+inherited editors are excluded. For non-note targets, inspect the full
+replacement using the CLI. Selective undo here applies to whiteboard notes.
+
+A review expires after 30 minutes. `canvi review revoke ID REVIEW` removes
+its record and private conversation. Expired records remain on disk until
+removal. A separately saved decision has its own retention. Remove grants
+separately to withdraw artifact access. Tailnet visibility still permits reads.
+See the [workspace guide](WORKSPACE.md) for agent feedback, comparison,
+private handoffs, limits, reversible experiments and input examples.
+
+The private [review audit](AGENT-SECURITY.md#audit-and-recovery) retains
+operation metadata after revocation. If logging fails, inspect the review
+and the live target before taking any further action.
+
+Keep [unattended writes disabled](AGENT-SECURITY.md). Session names cannot
+isolate agents that share the owner's credentials. Never run an untrusted
+review worker with access to the owner's identity, loopback backend or store.
+
 ## How it works with T3 Code
 
 - A person also opens **Chat** beside comments, chooses an online machine and
@@ -120,12 +395,37 @@ in the instructions file the harness reads at the start of each session
 - A person comments in the viewer and presses **Send to agent**.
 - `canvi node` on the machine that published sees the event and runs
   `t3 thread send <thread> -`, so the comment is that thread's next turn. It
-  delivers only to threads its own person published from, tries three times,
-  and marks the thread if T3 could not be reached so it can be sent again.
-- The agent changes the page, replies, resolves. The open page updates itself.
+  delivers only to threads its own person published from. A comment asks for
+  a proposal. Approval belongs to the owner.
+- A node claims the request before sending. Each of at most three attempts
+  checks the current request and access again. If a node stops or T3 times
+  out, check the destination before manually resending. A delivery already
+  in flight cannot be recalled. Use **Stop waiting** in chat or resolve a
+  waiting comment to stop retries. Replies do not request delivery.
 
 Any other harness works the same way up to the last step: without a T3 thread
 the agent reads comments with `canvi comment ls`.
+
+## Marking up an artifact
+
+Open **Comments** and choose **Point at something** to drop a pin, or
+**Highlight** to draw a stroke. With a keyboard, type the target's exact
+visible text or `#id` in the pin field and press Enter. Write your comment
+and choose **Comment**. Select a thread's caption to find its target.
+
+Marks move with whiteboard shapes, artboards and page elements with stable
+IDs. A page author can supply a unique `data-canvi-id`. Without an ID, use
+unique text. A mark on blank space belongs to that page revision. When Canvi
+can't find a unique target it labels the anchor stale and hides the mark.
+Add a new marked comment to follow up. The old thread keeps its original
+anchor and revision.
+
+Only open comments show marks. **Save → PNG with annotations** includes
+located marks from posted comments without their text. Regular exports stay
+clean. The sandbox receives the target lookup and drawing coordinates.
+**Send to agent** includes the source and current artifact versions for
+revisioned anchors. Whiteboard shapes can change independently of that
+version, so check the current shape before editing.
 
 ## Security
 
@@ -248,9 +548,14 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
     go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. Every one of the 60 tests starts the real server, drives it with
-the real command line as an agent would, and opens real pages in headless
-Chromium as a person would. Only the `t3` command is replaced by a stub.
+Run `go test -race ./...` for cursor, excerpt, review expiry and concurrent delivery checks. The
+end-to-end suite uses a temporary server, the real command line and headless
+Chromium. Only the `t3` command is replaced by a stub. To repeat the payload
+comparison alone, set `CANVI_TEST_FILTER="summary: compare"` when running
+`node test/e2e.mjs`. It counts JSON bytes across every summary page, a full
+collection read and an incremental read after one edit. Separate multiple
+test name fragments with commas. A filter matching no tests exits with an
+error.
 
 ## Notices
 

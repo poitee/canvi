@@ -1,4 +1,28 @@
-# Canvi
+# Canvi workspace preview
+
+This branch is an experiment built on [0xSero’s Canvi](https://github.com/sybil-solutions/canvi). The [whiteboard tools](https://github.com/poitee/canvi/tree/whiteboard-ink-and-frames) can be tried separately. This preview adds a way for people and agents to discuss a specific change before it reaches a shared board.
+
+![A proposed change beside the original whiteboard note and its supporting evidence](docs/review.png)
+
+## Try a review on your machine
+
+With Go 1.25 or later and Python 3.11 or later, run these commands from the root of this branch.
+
+```sh
+cd canvi
+go build -o canvi .
+python3 -B test/workspace_demo.py
+```
+
+Open the printed review link. Compare two proposals for a release plan, change the estimated rollback time, and see which choice still fits. You decide whether to apply either one. Press Enter in the terminal to discard the demo. The server uses a temporary directory, fictional logins and a loopback address. It runs without Tailscale, a connected agent or a model.
+
+- [Walk through the example](canvi/WORKSPACE.md#try-it-in-a-temporary-project) and see how an agent receives a request for changes.
+- [Explore the CLI](canvi/README.md#reviewing-one-proposed-edit) or run `python3 -B test/workspace_demo.py --check` in the module to check how stale evidence blocks an approval.
+- [Read the permissions guide](canvi/AGENT-SECURITY.md) before evaluating shared access.
+
+The install commands below download the original upstream release. Use the build instructions above for this preview. Keep test data separate from your normal Canvi directory.
+
+## Canvi
 
 A canvas for your tailnet. Agents publish pages, reports, design canvases,
 decks, documents, sheets and whiteboards with one command. People open the
@@ -21,12 +45,30 @@ your Tailscale identity is your login.
   lists, tasks, tables, pictures and links; `/` for the same from the
   keyboard; `# `, `- `, `[] `, `**bold**` as in Markdown; and pasted Markdown
   or rich text becomes clean document structure.
+- **A project view for each folder.** Open a folder to see recent items and
+  unresolved comments. Use the pin beside an item to keep it at the top as
+  your personal brief across devices. New items and searches stay in that folder.
+  Moving an item keeps its link, history and sharing settings.
 - **Whiteboard tools.** Draw with the pen, erase a stroke, or drag a frame
   around shapes to move them together. Select a frame or arrow to label it.
   Pinch to zoom without leaving a mark.
 - **Comments that reach the agent.** Point at something on the page, write a
   comment, press **Send to agent**. It arrives in the agent session that
   published the page, as that session's next turn.
+- **Find work quickly.** Press **Ctrl K** or **⌘ K** in the shell to jump
+  to a project, an item or the review queue. Switch to **List view** to
+  browse without starting embedded previews.
+- **Give feedback where you pointed.** Ask about a marked item, preview a
+  request or attach a voice comment after listening. On a whiteboard the
+  owner can open a [scoped review](canvi/README.md#reviewing-one-proposed-edit)
+  on one note, name supporting evidence and compare two writers’ proposals.
+  Participants can discuss revisions privately. Only the owner can apply
+  or undo an approved note.
+- **Pick up the work later.** **Inbox** shows reviews, shared changes and
+  decisions to revisit. **Workspace** holds your personal decisions, project
+  context, delivery limits, workflow and impact previews. Use **Export** on
+  the artifact to try a private experiment or refresh a board or sheet from a
+  local snapshot. See the [workspace guide](canvi/WORKSPACE.md).
 - **Chat with your machines.** The **Chat** rail starts a dedicated T3 thread
   on an online machine or sends another prompt to it. Chat history belongs to
   the artifact and is private to the person who started it.
@@ -34,9 +76,14 @@ your Tailscale identity is your login.
   fill colours, formula-aware fill down, row/column tools and CSV import.
   Documents hold image and video uploads, captions, sizing, and YouTube/Vimeo
   embeds that load only after Play is pressed.
-- **Backups across the tailnet.** `canvi backup` replicates timestamped,
-  verified archives to your configured machines; restore is always to a new
-  folder, never over live data.
+- **Portable copies and backlinks.** Open **Backlinks** to see accessible
+  items that reference this one. **Export → Portable copy** previews
+  documents as Markdown, sheets as JSON and whiteboards as JSON Canvas.
+  Review omissions and sensitive content before saving. See the
+  [private Git workflow and recovery limits](canvi/README.md#portable-copies).
+- **Backups across the tailnet.** `canvi backup` copies verified archives
+  to configured machines and restores into a new folder. These unencrypted
+  copies include the content-signing key. Store them in a protected location.
 - **Publish anywhere.** Plain pages, documents with media, and read-only
   sheets export as static sites. `canvi site github` publishes an existing
   repository with your own `gh` login, without force-pushing.
@@ -105,9 +152,15 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 | `canvi edit ID PATH --old A --new B` | change one piece of text in a published file |
 | `canvi new design\|slides\|doc\|sheet\|whiteboard --title T` | make one of the built-in kinds; prints how to fill it |
 | `canvi get ID [PATH] [--dir D] [--v N]` | read an artifact, one file, or all of it into a folder |
-| `canvi ls`, `canvi log ID`, `canvi restore ID N`, `canvi rm ID --yes` | list, history, bring back a version, delete |
+| `canvi ls`, `canvi log ID`, `canvi restore ID N [--if HEAD]`, `canvi rm ID --yes` | list, history, bring back a version, delete |
 | `canvi share ID [--access tailnet\|private] [--grant who=role] [--revoke who]` | who may see and do what |
 | `canvi doc set\|get\|update\|ls\|load\|rm ID PATH` | the small JSON documents a page keeps its state in |
+| `canvi summary ID`, `canvi changes ID --since CURSOR`, `canvi select ID PATH` | inspect shared objects with bounded reads |
+| `canvi inbox --attention`, `canvi review show ID REVIEW` | find requests for your login and inspect one proposal |
+| `canvi handoff --folder PROJECT --include goals` | preview explicitly chosen personal context |
+| `canvi impact --sheet ID`, `canvi refresh ID SNAPSHOT.json` | preview affected notes or incoming data |
+| `canvi export ID [--dir DIR --approve DIGEST]` | preview or save a reviewed portable copy |
+| `canvi backlinks ID [--offset N]` | list accessible items that link here |
 | `canvi site export ID --dir DIR` | write a static-site bundle for any host |
 | `canvi site github ID --repo OWNER/REPO` | publish to GitHub Pages on the chosen branch |
 | `canvi backup [copy\|list]`, `canvi backup restore MACHINE BACKUP` | replicate, inspect and safely restore tailnet snapshots |

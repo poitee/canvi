@@ -28,3 +28,13 @@ func TestStrokeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConnectorOutline(t *testing.T) {
+	from := "a  b" + strings.Repeat("x", 196)
+	data, _ := json.Marshal(map[string]string{"kind": "arrow", "from": from, "to": "b", "text": "  reads  "})
+	var o summaryObject
+	o.describeShape(data)
+	if o.From != from || o.To != "b" || o.Excerpt != "reads" || o.Shape != "arrow" {
+		t.Fatalf("lost connector identity: %+v", o)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+// Strokes are single shape documents. Bound their cost for every writer,
+// including the CLI, partial updates and accepted proposals.
 func checkStroke(data json.RawMessage) error {
 	var fields map[string]json.RawMessage
 	var kind string
@@ -33,6 +35,40 @@ func checkStroke(data json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// A compact outline for readers that don't need every vertex. An omitted
+// height is sized to the text by the editor.
+func (o *summaryObject) describeShape(data json.RawMessage) {
+	var s struct {
+		Kind, Text, From, To string
+		X, Y, W, H           float64
+		Points               json.RawMessage
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return
+	}
+	switch s.Kind {
+	case "arrow":
+		// Endpoint IDs can contain repeated spaces and exceed the text limit.
+		if segRe.MatchString(s.From) {
+			o.From = s.From
+		}
+		if segRe.MatchString(s.To) {
+			o.To = s.To
+		}
+	case "stroke", "frame", "note", "box", "text":
+		o.Bounds = []float64{s.X, s.Y, s.W, s.H}
+		if s.Kind == "stroke" && len(s.Points) <= 12<<10 {
+			var points []json.RawMessage
+			if json.Unmarshal(s.Points, &points) == nil {
+				o.PointCount = len(points)
+			}
+		}
+	default:
+		return
+	}
+	o.Shape, o.Excerpt = s.Kind, excerpt(s.Text)
 }
 
 func boardShape(m *Meta, path string) bool {
