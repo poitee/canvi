@@ -37,14 +37,30 @@
   const rand = () => Math.random().toString(36).slice(2, 12)
   const snap = d => ({ id: d.id, exists: !!d.v, version: d.v || 0, data: () => d.data, metadata: { fromCache: false, hasPendingWrites: false } })
   const under = path => ev => ev.type === 'doc' && (ev.data.path === path || ev.data.path.startsWith(path + '/'))
-  const watch = (path, get, next) => (get().then(next), on(under(path), () => get().then(next)))
+  function watch(path, get, next) {
+    let busy = false, dirty = false, closed = false
+    async function refresh() {
+      if (busy) { dirty = true; return }
+      busy = true
+      try {
+        const snapshot = await get()
+        if (!closed) next(snapshot)
+      } finally {
+        busy = false
+        if (dirty && !closed) { dirty = false; refresh() }
+      }
+    }
+    const stop = on(under(path), refresh)
+    refresh()
+    return () => { closed = true; stop() }
+  }
   const doc = path => {
     const ref = {
       id: path.split('/').pop(), path,
       get: async () => snap(await call('db', 'get', path)),
       set: data => call('db', 'set', path, data).then(() => {}),
-      update: data => call('db', 'update', path, data).then(() => {}),
-      delete: () => call('db', 'delete', path).then(() => {}),
+      update: (data, version) => call('db', 'update', path, data, version).then(() => {}),
+      delete: version => call('db', 'delete', path, version).then(() => {}),
       onSnapshot: next => watch(path, ref.get, next),
       collection: sub => collection(path + '/' + sub),
     }

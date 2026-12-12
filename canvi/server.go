@@ -777,6 +777,9 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	// while it waits to be delivered. Keys are matched exactly, so no reader can
 	// be shown a second copy of a field under another spelling.
 	check := func(old, new json.RawMessage) error {
+		if new != nil && boardShape(c.m, p) {
+			return checkStroke(new)
+		}
 		if strings.HasPrefix(p, "_chats/") {
 			return chatCheck(c, old, new)
 		}

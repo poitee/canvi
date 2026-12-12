@@ -1,33 +1,40 @@
 # Whiteboard
 
-A whiteboard is notes, boxes, text and arrows that people rearrange together:
-a brainstorm, a retro, a flowchart, an architecture sketch. People drag shapes,
-double-click to write, and connect them with arrows. Nothing is published as
-files: every shape is a document in the `shapes` collection, so changes appear
-live for everyone and you draw with `canvi doc`.
+Use a whiteboard for a brainstorm, a retro, a flowchart or an architecture
+sketch. Every shape is one document in the `shapes` collection. Use `canvi doc`
+to draw and edit live alongside other people. Keep existing IDs so arrows
+stay attached.
 
 ```json
-{"api":    {"kind": "box",  "x": 0,   "y": 0,   "w": 180, "text": "API"},
+{"overview": {"kind": "frame", "x": -30, "y": -60, "w": 560, "h": 180, "text": "Request path"},
+ "api":    {"kind": "box",  "x": 0,   "y": 0,   "w": 180, "text": "API"},
  "db":     {"kind": "box",  "x": 320, "y": 0,   "w": 180, "text": "Database"},
- "a1":     {"kind": "arrow", "from": "api", "to": "db"},
- "risk":   {"kind": "note", "x": 320, "y": 140, "w": 180, "text": "Single writer today", "fill": "pink"},
- "title":  {"kind": "text", "x": 0,   "y": -70, "w": 400, "text": "Request path"}}
+ "a1":     {"kind": "arrow", "from": "api", "to": "db", "text": "reads"},
+ "risk":   {"kind": "note", "x": 320, "y": 160, "w": 180, "text": "Single writer today", "fill": "pink"},
+ "title":  {"kind": "text", "x": 0,   "y": 160, "w": 250, "text": "Follow up"},
+ "mark":   {"kind": "stroke", "x": 0, "y": 200, "w": 100, "h": 6, "fill": "yellow", "points": [[0,5],[48,0],[100,6]]}}
 ```
 
-- `kind`: `note` (a sticky), `box` (a bordered box for diagrams), `text` (a
-  heading with no background) or `arrow` (from one shape id to another).
-- `x`, `y`, `w` are canvas pixels; `h` is optional (shapes grow to fit text).
-- `fill`: yellow, blue, green, pink, gray or white.
-- Leave at least 80 px between shapes. Lay flows out left to right or top to
-  bottom so arrows do not cross; group notes in columns under a `text` title.
-
 ```
-canvi new whiteboard --title "Request path"     # prints the id
-canvi doc load ID shapes shapes.json            # the object above: {"id": {...}, ...}
+canvi new whiteboard --title "Request path"
+canvi doc load ID shapes shapes.json
+canvi doc ls ID shapes
 ```
 
-To move or reword one shape: `canvi doc update ID shapes/api '{"text":"Gateway"}'`.
-To see what people added or moved: `canvi doc ls ID shapes`. To remove one:
-`canvi doc rm ID shapes/risk` (remove its arrows too). Give shapes short ids
-you can refer to in arrows. Anyone with the `interact` role can edit; share it
-that way when asked: `canvi share ID --grant login=interact`.
+- Use `note` for a sticky, `box` for a diagram node and `text` for a heading.
+  Omit `h` to fit the text. Leave at least 80 px between connected shapes.
+  Set `fill` to yellow, blue, green, pink, gray or white for notes, boxes or ink.
+- Give arrows the short IDs of their endpoints in `from` and `to`. Set
+  `text` for a label. People can select an arrow or frame and press Label.
+- A frame groups by geometry. Dragging it moves fully enclosed notes, boxes,
+  text and strokes. Resizing or deleting the frame leaves them in place.
+  Document writes move only the named shape. To move a group via the CLI,
+  update each member separately and check for conflicts.
+- A stroke has 1–256 finite [x, y] pairs relative to its top left, with each
+  coordinate between -1000000 and 1000000. Use positive `w` and `h` covering
+  the ink. Keep the entire document within 12 KiB. Eraser removes whole strokes.
+- Check the current revision before editing. For revision 1, use
+  `canvi doc update ID shapes/api '{"text":"Gateway"}' --if 1`. On a conflict,
+  reread the object first. When deleting a shape, remove its arrows too.
+  Anyone with the `interact` role can edit. Share that way when asked with
+  `canvi share ID --grant login=interact`.

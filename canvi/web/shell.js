@@ -25,9 +25,10 @@ setInterval(guard, 250)
 // The server names its build in every answer. A different name than at first
 // means this page is an old copy, and the next move loads the new one.
 let build, stale = false
-async function api(method, path, body) {
+async function api(method, path, body, revision) {
+  if (revision != null && (!Number.isSafeInteger(revision) || revision < 0)) throw { status: 400, message: 'invalid document version' }
   const res = await fetch('/api' + path, {
-    method, headers: { 'X-Canvi': '1', ...(body && { 'Content-Type': 'application/json' }) },
+    method, headers: { 'X-Canvi': '1', ...(revision != null && { 'If-Match': String(revision) }), ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body),
   })
   const b = res.headers.get('X-Canvi-Build')
@@ -426,8 +427,8 @@ async function viewer(id) {
   const bridge = reads(id, () => view, () => a.role)
   Object.assign(bridge.db, {
     set: (p, data) => api('PUT', at(id, 'd', p), data),
-    update: (p, data) => api('PATCH', at(id, 'd', p), data),
-    delete: p => api('DELETE', at(id, 'd', p)),
+    update: (p, data, version) => api('PATCH', at(id, 'd', p), data, version),
+    delete: (p, version) => api('DELETE', at(id, 'd', p), null, version),
   })
   Object.assign(bridge.artifact, {
     write: async (files, opt = {}) => {

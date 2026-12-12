@@ -21,6 +21,9 @@ your Tailscale identity is your login.
   lists, tasks, tables, pictures and links; `/` for the same from the
   keyboard; `# `, `- `, `[] `, `**bold**` as in Markdown; and pasted Markdown
   or rich text becomes clean document structure.
+- **Whiteboard tools.** Draw with the pen, erase a stroke, or drag a frame
+  around shapes to move them together. Select a frame or arrow to label it.
+  Pinch to zoom without leaving a mark.
 - **Comments that reach the agent.** Point at something on the page, write a
   comment, press **Send to agent**. It arrives in the agent session that
   published the page, as that session's next turn.

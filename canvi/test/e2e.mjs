@@ -1052,10 +1052,147 @@ await test('whiteboard: shapes are documents; drawn by an agent, moved by a pers
   await p.waitForFrame(`document.querySelectorAll('line').length === 2`)
   await p.frame(`(() => { const f = document.getElementById('fill'); f.value = 'green'; f.dispatchEvent(new Event('change')) })()`)
   await until('the colour', async () => JSON.parse(canvi(['doc', 'get', id, 'shapes/api'])).data.fill === 'green')
+  await p.waitForFrame("document.querySelector('[data-canvi-id=api]')?.classList.contains('green')")
   await p.frame(`(() => { const e = [...document.querySelectorAll('.shape')].find(s => s.textContent === 'Gateway'), at = t => new PointerEvent(t, { bubbles: true, clientX: 5, clientY: 5 })
     e.dispatchEvent(at('pointerdown')); dispatchEvent(at('pointerup')); document.getElementById('del').click() })()`) // deleting a shape takes its arrows with it
   await until('the deletion', async () => !/"api"|"a1"/.test(canvi(['doc', 'ls', id, 'shapes'])))
   await p.close()
+})
+
+await test('whiteboard: draw, label and move a frame without changing the shape IDs', async () => {
+  const id = idOf(canvi(['new', 'whiteboard', '--title', 'Publishing flow']))
+  canvi(['doc', 'load', id, 'shapes', file('flow.json', JSON.stringify({
+    a: { kind: 'box', x: 0, y: 0, w: 180, text: 'Draft' },
+    b: { kind: 'box', x: 360, y: 0, w: 180, text: 'Published' },
+    link: { kind: 'arrow', from: 'a', to: 'b' },
+  }))])
+  const read = () => JSON.parse(canvi(['doc', 'ls', id, 'shapes']))
+  const find = kind => read().find(d => d.data.kind === kind)
+  const p = await browser.open(url + '/a/' + id)
+  await p.waitForFrame("document.querySelector('line')")
+  const act = code => p.frame(`(() => {
+    const $ = s => document.querySelector(s), r = $('#world').getBoundingClientRect()
+    const send = (type, x, y) => {
+      const clientX = r.left + x, clientY = r.top + y
+      const el = type === 'pointerdown' ? document.elementFromPoint(clientX, clientY) : window
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, clientY }))
+    }
+    const drag = (x, y, u, v) => { send('pointerdown', x, y); send('pointermove', u, v); send('pointerup', u, v) }
+    const label = text => { $('#label').click(); $('#name').value = text; $('#editor').requestSubmit() }
+    ${code}
+  })()`)
+  await act("drag(270, 30, 270, 30); label('approve')")
+  await p.waitForFrame("document.querySelector('#lines text')?.textContent === 'approve'")
+  await act(`$('[data-mode=pen]').click(); send('pointerdown', 0, 90)
+    for (let i = 1; i <= 720; i++) send('pointermove', i / 4, 90 + 8 * Math.sin(i / 40))
+    send('pointerup', 180, 90)`)
+  await p.waitForFrame("document.querySelector('.stroke')")
+  const stroke = find('stroke')
+  assert.equal(stroke.v, 1)
+  assert.ok(stroke.data.points.length > 1 && stroke.data.points.length <= 256)
+  assert.equal(stroke.data.w, 180)
+  assert.ok(JSON.stringify(stroke.data).length < 12288)
+  const patch = points => canvi(['doc', 'update', id, 'shapes/' + stroke.id, JSON.stringify({ points })], { fails: true })
+  assert.match(patch(Array(257).fill([0, 1])), /HTTP 400/)
+  assert.match(patch([[null, 1]]), /HTTP 400/)
+  await act("$('[data-mode=frame]').click(); drag(210, 130, -30, -50)")
+  await p.waitForFrame("document.querySelector('.frame')")
+  const frame = find('frame')
+  await act("drag(0, -35, 0, -35); label('Editorial')")
+  await p.waitForFrame("document.querySelector('.frame')?.textContent === 'Editorial'")
+  await act("drag(0, -35, 30, -15)")
+  await until('the whole frame', async () => read().filter(d => d.data.x === 30).length === 2)
+  assert.deepEqual(read().map(d => d.id).sort(), ['a', 'b', 'link', stroke.id, frame.id].sort())
+  const moved = key => read().find(d => d.id === key)
+  assert.equal(moved('link').data.text, 'approve')
+  assert.equal(moved(frame.id).data.text, 'Editorial')
+  assert.equal(moved(frame.id).data.x, 0)
+  assert.equal(moved('a').data.y, 20)
+  assert.equal(moved('b').v, 1)
+  assert.deepEqual(moved(stroke.id).data.points, stroke.data.points)
+  await assert.rejects(p.frame("(async () => (await claude.use('db')).collection('shapes').doc('b').update({x: 0}, -1))()"))
+  assert.equal(moved('b').data.x, 360)
+  await p.waitForFrame("document.querySelector('line').getAttribute('x1') === '210'")
+  await act("$('#del').click()")
+  await p.waitForFrame("!document.querySelector('.frame')")
+  assert.equal(read().length, 4)
+  await act("$('[data-mode=eraser]').click(); drag(30, 30, 30, 140)")
+  await until('erase only ink', async () => !find('stroke'))
+  assert.deepEqual(read().map(d => d.id).sort(), ['a', 'b', 'link'])
+  await act("$('[data-mode=select]').click(); send('pointerdown', 80, 50); send('pointermove', 150, 50)")
+  canvi(['doc', 'update', id, 'shapes/a', '{"x":5,"text":"Revised"}'])
+  await act("send('pointerup', 150, 50)")
+  await p.waitForFrame("document.querySelector('#hint').textContent.includes('could not be saved') && document.querySelector('[data-canvi-id=a]').style.left === '5px'")
+  assert.equal(read().find(d => d.id === 'a').data.x, 5)
+  await p.close()
+  canvi(['share', id, '--grant', 'guest@test=view'])
+  const g = await browser.open(url + '/a/' + id, { 'X-Dev-User': 'guest@test' })
+  await g.waitForFrame("document.querySelector('#lines text')?.textContent === 'approve'")
+  assert.equal(await g.frame("document.querySelector('#tools').hidden"), true)
+  await g.close()
+})
+
+await test('whiteboard: touch pen and eraser yield to pinch without saving a partial gesture', async () => {
+  const id = idOf(canvi(['new', 'whiteboard', '--title', 'Touch input']))
+  const p = await browser.open(url + '/a/' + id)
+  await p.resize(390, 800)
+  await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+  await p.waitForFrame("innerWidth === 390 && !document.querySelector('#tools').hidden")
+  assert.equal(await p.frame('document.documentElement.scrollWidth'), 390)
+  const touch = (type, ...xs) => p.send('Input.dispatchTouchEvent', { type, touchPoints: xs.map((x, i) => ({ x, y: 420, id: i + 1 })) })
+  const strokes = () => JSON.parse(canvi(['doc', 'ls', id, 'shapes'])) || []
+  await p.frame("document.querySelector('[data-mode=pen]').click()")
+  await touch('touchStart', 100)
+  await touch('touchMove', 200)
+  await touch('touchEnd')
+  await p.waitForFrame("document.querySelector('.stroke')")
+  for (const tool of ['pen', 'eraser']) {
+    await p.frame("document.querySelector('[data-mode=" + tool + "]').click()")
+    await touch('touchStart', 130)
+    await touch('touchMove', 150)
+    await p.waitForFrame("document.querySelector('.draft, .erasing')")
+    await touch('touchStart', 150, 240)
+    await touch('touchMove', 110, 280)
+    await touch('touchEnd')
+    await p.waitForFrame("!document.querySelector('.draft, .erasing')")
+    assert.equal(strokes().length, 1)
+  }
+  assert.equal(strokes()[0].v, 1)
+  assert.ok(await p.frame("new DOMMatrix(document.querySelector('#world').style.transform).a > 2"))
+  await p.close()
+})
+
+await test('whiteboard: a competing shape edit preserves its attached arrows', async () => {
+  const id = idOf(canvi(['new', 'whiteboard', '--title', 'Keep the connection']))
+  canvi(['doc', 'load', id, 'shapes', file('connection.json', JSON.stringify({
+    pilot: { kind: 'note', x: 0, y: 0, text: 'Check the plan' },
+    db: { kind: 'box', x: 400, y: 20, text: 'Data' },
+    edge: { kind: 'arrow', from: 'pilot', to: 'db' },
+  }))])
+  const p = await browser.open(url + '/a/' + id)
+  try {
+    await p.waitForFrame("document.querySelectorAll('line').length === 1")
+    await p.eval(`const request = window.fetch.bind(window)
+      window.fetch = async (path, options) => {
+        if (path.endsWith('/d/shapes/pilot') && options?.method === 'DELETE') {
+          const res = await request(path, { method: 'PATCH', headers: { 'X-Canvi': '1' }, body: '{"text":"Keep the connection"}' })
+          if (!res.ok) throw Error('Competing edit failed')
+        }
+        return request(path, options)
+      }; true`)
+    await p.frame(`(() => {
+      const node = document.querySelector('.note')
+      node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      dispatchEvent(new PointerEvent('pointerup'))
+      document.getElementById('del').click()
+    })()`)
+    await p.waitForFrame("document.querySelector('.note')?.textContent === 'Keep the connection'")
+    await p.waitForFrame("document.querySelector('#hint').textContent.includes('could not be saved')")
+    assert.equal(JSON.parse(canvi(['doc', 'get', id, 'shapes/pilot'])).v, 2)
+    assert.equal(JSON.parse(canvi(['doc', 'get', id, 'shapes/edge'])).data.from, 'pilot')
+  } finally {
+    await p.close()
+  }
 })
 
 await test('on a phone the bars are one row: the title, with a menu at each end', async () => {
