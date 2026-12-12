@@ -776,16 +776,7 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	// editor may hand it to an agent or delete it, and nobody else may change it
 	// while it waits to be delivered. Keys are matched exactly, so no reader can
 	// be shown a second copy of a field under another spelling.
-	check := func(old, new json.RawMessage) error {
-		if new != nil && boardShape(c.m, p) {
-			return checkStroke(new)
-		}
-		if strings.HasPrefix(p, "_chats/") {
-			return chatCheck(c, old, new)
-		}
-		if !strings.HasPrefix(p, "_comments/") {
-			return nil
-		}
+	commentCheck := func(old, new json.RawMessage) error {
 		var a, b map[string]any
 		json.Unmarshal(old, &a)
 		json.Unmarshal(new, &b)
@@ -827,6 +818,17 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 			} else if m["by"] != c.login || str(m["text"]) == "" {
 				return bad("a message is signed with your own login")
 			}
+		}
+		return nil
+	}
+	check := func(old, new json.RawMessage) error {
+		switch {
+		case strings.HasPrefix(p, "_comments/"):
+			return commentCheck(old, new)
+		case strings.HasPrefix(p, "_chats/"):
+			return chatCheck(c, old, new)
+		case new != nil && boardShape(c.m, p):
+			return checkStroke(new)
 		}
 		return nil
 	}

@@ -1110,7 +1110,11 @@ await test('whiteboard: draw, label and move a frame without changing the shape 
   assert.equal(moved('a').data.y, 20)
   assert.equal(moved('b').v, 1)
   assert.deepEqual(moved(stroke.id).data.points, stroke.data.points)
-  await assert.rejects(p.frame("(async () => (await claude.use('db')).collection('shapes').doc('b').update({x: 0}, -1))()"))
+  const invalid = await p.frame(`(async () => {
+    const db = await claude.use('db')
+    return db.collection('shapes').doc('b').update({ x: 0 }, -1).catch(e => e.code)
+  })()`)
+  assert.equal(invalid, 'invalid_content')
   assert.equal(moved('b').data.x, 360)
   await p.waitForFrame("document.querySelector('line').getAttribute('x1') === '210'")
   await act("$('#del').click()")
@@ -1124,12 +1128,16 @@ await test('whiteboard: draw, label and move a frame without changing the shape 
   await act("send('pointerup', 150, 50)")
   await p.waitForFrame("document.querySelector('#hint').textContent.includes('could not be saved') && document.querySelector('[data-canvi-id=a]').style.left === '5px'")
   assert.equal(read().find(d => d.id === 'a').data.x, 5)
+  canvi(['doc', 'set', id, 'shapes/legacy', '{"kind":"card","x":8,"y":180,"text":"Earlier sketch"}'])
+  await p.waitForFrame("document.querySelector('[data-canvi-id=legacy]')?.textContent === 'Earlier sketch'")
+  assert.equal(moved('legacy').data.kind, 'card')
   await p.close()
   canvi(['share', id, '--grant', 'guest@test=view'])
   const g = await browser.open(url + '/a/' + id, { 'X-Dev-User': 'guest@test' })
   await g.waitForFrame("document.querySelector('#lines text')?.textContent === 'approve'")
   assert.equal(await g.frame("document.querySelector('#tools').hidden"), true)
   await g.close()
+  canvi(['rm', id, '--yes'])
 })
 
 await test('whiteboard: touch pen and eraser yield to pinch without saving a partial gesture', async () => {
@@ -1160,6 +1168,7 @@ await test('whiteboard: touch pen and eraser yield to pinch without saving a par
   assert.equal(strokes()[0].v, 1)
   assert.ok(await p.frame("new DOMMatrix(document.querySelector('#world').style.transform).a > 2"))
   await p.close()
+  canvi(['rm', id, '--yes'])
 })
 
 await test('whiteboard: a competing shape edit preserves its attached arrows', async () => {
@@ -1192,6 +1201,7 @@ await test('whiteboard: a competing shape edit preserves its attached arrows', a
     assert.equal(JSON.parse(canvi(['doc', 'get', id, 'shapes/edge'])).data.from, 'pilot')
   } finally {
     await p.close()
+    canvi(['rm', id, '--yes'])
   }
 })
 

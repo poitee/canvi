@@ -29,10 +29,13 @@ canvi doc ls ID shapes
 - A frame groups by geometry. Dragging it moves fully enclosed notes, boxes,
   text and strokes. Resizing or deleting the frame leaves them in place.
   Document writes move only the named shape. To move a group via the CLI,
-  update each member separately and check for conflicts.
+  update each member separately and check for conflicts. A frame drag checks
+  each member's version independently. If a member changed, it can stay
+  behind while the other shapes move.
 - A stroke has 1–256 finite [x, y] pairs relative to its top left, with each
-  coordinate between -1000000 and 1000000. Use positive `w` and `h` covering
-  the ink. Keep the entire document within 12 KiB. Eraser removes whole strokes.
+  coordinate between -1000000 and 1000000. Keep the document within 12 KiB.
+  For selection and grouping, set `w` and `h` to the width and height of the
+  ink, with at least one pixel per dimension. Eraser removes whole strokes.
 - Check the current revision before editing. For revision 1, use
   `canvi doc update ID shapes/api '{"text":"Gateway"}' --if 1`. On a conflict,
   reread the object first. When deleting a shape, remove its arrows too.

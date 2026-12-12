@@ -7,7 +7,9 @@
   const shapes = new Map(), versions = new Map(), els = new Map()
   const colors = { yellow: '#fde68a', blue: '#bfdbfe', green: '#bbf7d0', pink: '#fbcfe8', gray: '#e7e5e4', white: '#fff' }
   const hints = {
-    select: 'Drag to move, double-click to write, drag a corner to resize.',
+    select: matchMedia('(pointer: coarse), (max-width: 600px)').matches
+      ? 'Pinch to zoom, drag to move, double-tap to write.'
+      : 'Drag to move, double-click to write, drag a corner to resize.',
     pen: 'Draw with one finger. Pinch with two to zoom.',
     eraser: 'Tap or drag across ink to erase whole strokes.',
     frame: 'Drag a rectangle around the shapes you want to move together.',
@@ -375,10 +377,11 @@
     versions.clear()
     for (const d of snapshot.docs) {
       const s = d.data()
-      if (!s || !['note', 'box', 'text', 'frame', 'stroke', 'arrow'].includes(s.kind)) continue
+      if (!s || typeof s !== 'object' || Array.isArray(s)) continue
       if (s.kind === 'stroke' && (!Array.isArray(s.points) || !s.points.length || s.points.length > 256 ||
           !s.points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)))) continue
-      shapes.set(d.id, s)
+      const known = ['note', 'box', 'text', 'frame', 'stroke', 'arrow'].includes(s.kind)
+      shapes.set(d.id, known ? s : { ...s, kind: 'note' })
       versions.set(d.id, d.version)
     }
     draw()
