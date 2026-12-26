@@ -746,7 +746,9 @@ class Component extends DCLogic { renderVals() { return {}; } }
 </html>
 `
 let canvas, cp
-const shadow = title => `[...document.querySelectorAll('.board')].find(b => b.querySelector('.label').textContent === ${JSON.stringify(title)}).querySelector('.surface').shadowRoot`
+// Parallel file reads can mount the boards in any order. Use the visible title.
+const boardByTitle = title => `[...document.querySelectorAll('.board')].find(b => b.querySelector('.label').textContent === ${JSON.stringify(title)})`
+const shadow = title => `${boardByTitle(title)}.querySelector('.surface').shadowRoot`
 const setField = (label, value) => cp.frame(`(() => { const i = [...document.querySelectorAll('#panel .field')].find(f => f.firstChild.textContent === ${JSON.stringify(label)}).querySelector('input, textarea, select'); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change')) })()`)
 const saved = () => cp.waitForFrame(`/^Saved/.test(document.getElementById('status').textContent)`)
 const status = () => cp.frame(`document.getElementById('status').textContent`)
@@ -896,14 +898,14 @@ await test('slides: a long deck opens on its first slide, and artboards too smal
   canvi(['publish', join(tmp, 'long'), '--id', id])
   const p = await browser.open(`${url}/a/${id}`)
   await p.resize(390, 800)
-  const first = () => p.frame(`(() => { const r = document.querySelector('.board')?.getBoundingClientRect(); return r && [Math.round(r.left), Math.round(r.width), innerWidth] })()`)
+  const first = () => p.frame(`(() => { const r = ${boardByTitle('Slide 1')}?.getBoundingClientRect(); return r && [Math.round(r.left), Math.round(r.width), innerWidth] })()`)
   await p.until('the canvas at phone width', async () => { const f = await first(); return f && f[2] === 390 && f[1] > 300 }) // the view follows the screen until it is moved
   const [left, width, screen] = await first()
   assert.ok(left >= 0 && width > screen * 0.8 && left + width <= screen, `the first slide fills the phone: ${left} ${width} ${screen}`)
-  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'flex')
+  assert.equal(await p.frame(`getComputedStyle(${boardByTitle('Slide 1')}.querySelector('.label')).display`), 'flex')
   await p.frame(`document.getElementById('fit').click()`) // Fit still shows everything
   assert.ok((await first())[1] < 48)
-  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'none')
+  assert.equal(await p.frame(`getComputedStyle(${boardByTitle('Slide 1')}.querySelector('.label')).display`), 'none')
   await p.close()
 })
 
@@ -1252,7 +1254,7 @@ await test('save: a page, an artboard and a whole canvas become PNG and PDF file
   const index = JSON.parse(canvi(['get', canvas, 'project/canvas.json'])), first = index.boards[index.order[0]]
   const c = await browser.open(`${url}/a/${canvas}`)
   await c.waitForFrame(`document.querySelectorAll('.board').length === ${index.order.length}`)
-  await c.frame(`(() => { document.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 })); dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })()`)
+  await c.frame(`(() => { ${boardByTitle(first.title)}.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 })); dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })()`)
   await pick(c, 'PNG')
   assert.deepEqual(size((await next()).bytes), [first.w * 2, first.h * 2])
   await c.frame(`document.getElementById('view').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`) // click the empty canvas: nothing selected
@@ -1268,7 +1270,7 @@ await test('two fingers move and scale a canvas and a whiteboard, and drag nothi
     const p = await browser.open(`${url}/a/${id}`)
     await p.resize(390, 800)
     await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
-    await p.waitForFrame(`document.readyState === 'complete'`)
+    await p.waitForFrame(`document.readyState === 'complete' && innerWidth === 390`)
     return p
   }
   const spread = async p => { // two fingers land 60 apart over the page and move to 240 apart
@@ -1280,7 +1282,7 @@ await test('two fingers move and scale a canvas and a whiteboard, and drag nothi
   const scale = p => p.frame(`new DOMMatrix(document.getElementById('world').style.transform).a`)
   const head = () => canvi(['log', canvas]).split('\n')[0]
   const before = head(), c = await phone(canvas)
-  await c.waitForFrame(`document.querySelectorAll('.board').length > 2`)
+  await c.waitForFrame(`document.querySelectorAll('.board').length > 2 && /^Saved/.test(document.getElementById('status').textContent)`)
   const z0 = await scale(c)
   await spread(c)
   await c.until('the canvas to grow', async () => (await scale(c)) > z0 * 2.5)
