@@ -11,8 +11,12 @@ your Tailscale identity is your login.
 ## What it does
 
 - **Publish anything an agent can write as HTML.** `canvi publish report.html`
-  prints a link. Every publish is a new version; nothing is overwritten
-  silently, and any version can be opened or restored.
+  prints links for the full viewer and a read-only preview. Each publish
+  creates a version you can open or restore.
+- **Preview a page in your editor.** Open a lightweight preview in a browser
+  panel or [show an interactive snapshot in a reply](canvi/README.md#previews).
+  Try the [Strix Lake demo](integrations/canvi-inline/examples/strix-lake.html)
+  by dragging the sun across the sky.
 - **Five built-in kinds** besides plain pages: `design` (artboards you select,
   restyle and retype in place), `slides`, `doc`, `sheet` (with formulas) and
   `whiteboard`. Several people, and agents, can work in one at once.
@@ -101,6 +105,7 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 | `canvi publish FILE\|DIR [--id ID] [--msg M]` | publish a page, or a new version of one |
 | `canvi edit ID PATH --old A --new B` | change one piece of text in a published file |
 | `canvi new design\|slides\|doc\|sheet\|whiteboard --title T` | make one of the built-in kinds; prints how to fill it |
+| `canvi preview ID [--v N] [--t3]` | check a read-only link, print it and optionally open it in T3 Code |
 | `canvi get ID [PATH] [--dir D] [--v N]` | read an artifact, one file, or all of it into a folder |
 | `canvi ls`, `canvi log ID`, `canvi restore ID N`, `canvi rm ID --yes` | list, history, bring back a version, delete |
 | `canvi share ID [--access tailnet\|private] [--grant who=role] [--revoke who]` | who may see and do what |
@@ -114,7 +119,7 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 
 `canvi` alone prints the full list.
 
-## The two skills
+## Agent skills
 
 - [`canvi`](canvi/skills/canvi/SKILL.md) is how an agent uses the canvas:
   publish, edit, read and answer comments. `canvi skill` prints it.
@@ -123,6 +128,10 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 
 Both are plain text for any agent with a shell. `install.sh` puts them in
 every harness it finds.
+
+The optional [canvi-inline skill](integrations/canvi-inline/SKILL.md)
+shows snapshots in T3 Code and the Antigravity App. Install it separately
+if you want [previews in replies](canvi/README.md#previews).
 
 ## Security
 
@@ -148,11 +157,15 @@ remain are limits of the design, written down under
 
 ## Tests
 
-    cd canvi && go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
+    cd canvi
+    go test ./...
+    go build -o canvi .
+    node test/e2e.mjs      # Node 22+ and Chromium
+    python3 -B test/inline.py
 
-There are no unit tests. All 60 tests start the real server, drive it with the
-real command line as an agent would, and open real pages in headless Chromium
-as a person would. Only the `t3` command is replaced by a stub.
+The browser tests start a real server and drive the CLI and Chromium. They
+substitute a local stub for `t3`. The inline test uses a temporary server
+and checks that reading a snapshot leaves the agent's edit history intact.
 
 ## What is in this repository
 

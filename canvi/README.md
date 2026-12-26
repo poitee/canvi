@@ -101,6 +101,49 @@ in the instructions file the harness reads at the start of each session
 > the person the link. Do not publish to any other hosted canvas unless the
 > person names that service. The `canvi` skill says how; `canvi skill` prints it.
 
+## Previews
+
+Run these commands from the repository root with `canvi` on your PATH.
+The demo has no external assets. Drag the sun or press Play to change
+the time of day.
+
+    canvi publish integrations/canvi-inline/examples/strix-lake.html
+    canvi preview ID
+    canvi preview ID --v 1
+    canvi preview ID --t3
+
+Replace `ID` with the ID that publish prints. The `url` opens the full
+viewer for editing and comments. The `preview` link opens a read-only
+page in a browser, including an editor's browser panel. Use **Preview**
+on a gallery card or **Export → Copy preview link** in the viewer.
+`--t3` asks the local T3 CLI to open the checked preview in a browser tab.
+
+A preview at `/p/ID` loads the latest version when opened. Add `?v=1`
+to keep the files at version 1. A pin covers the page and its files.
+Live data can still change. Each visitor needs access to the original.
+Opening a preview never grants access or advances the CLI's edit history.
+
+### Show a snapshot in a reply
+
+Copy the [canvi-inline directory](../integrations/canvi-inline/) into your
+agent's skills directory. For example, for a Codex agent in T3 Code, run
+the following from the repository root.
+
+    mkdir -p ~/.codex/skills
+    cp -R integrations/canvi-inline ~/.codex/skills/
+
+Ask the agent to show the page inline. T3 Code can render a self-contained
+snapshot in the thread. The Antigravity App can show it as an inline widget
+when its generative UI skill is available. Ask for a refresh to see an edit.
+Anyone who can read the conversation can still see the snapshot after the
+original's permissions change. Use a preview link for sensitive material.
+
+To opt in to automatic previews, add this to your agent instructions.
+
+> In T3 Code, use canvi-inline for each new Canvi page you create for me.
+> Show its final revision once in the reply with the live link. Skip tests,
+> drafts, failed publishes, and requests for a link only or no preview.
+
 ## How it works with T3 Code
 
 - A person also opens **Chat** beside comments, chooses an online machine and
@@ -116,7 +159,8 @@ in the instructions file the harness reads at the start of each session
 - An agent in a T3 thread runs `canvi publish`. The command reads
   `T3CODE_THREAD_ID` and records (machine, thread, who published) on the
   artifact.
-- The agent opens the URL beside the thread with T3's `preview_open`.
+- On request, the agent opens the preview beside the thread or shows a
+  snapshot in the reply.
 - A person comments in the viewer and presses **Send to agent**.
 - `canvi node` on the machine that published sees the event and runs
   `t3 thread send <thread> -`, so the comment is that thread's next turn. It
@@ -246,11 +290,14 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
 ## Tests
 
-    go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
+    go test ./...
+    go build -o canvi .
+    node test/e2e.mjs      # Node 22+ and Chromium
+    python3 -B test/inline.py
 
-There are no unit tests. Every one of the 60 tests starts the real server, drives it with
-the real command line as an agent would, and opens real pages in headless
-Chromium as a person would. Only the `t3` command is replaced by a stub.
+The Go tests exercise the metadata cache, content transfer and preview
+permissions. The browser and inline tests run the CLI against disposable
+servers. The browser suite substitutes a local stub for `t3`.
 
 ## Notices
 

@@ -25,9 +25,15 @@ Write one self-contained HTML file, then:
 canvi publish report.html --msg "First draft"
 ```
 
-It prints `id`, `version` and `url`. Give the person the URL. If your harness
-has a tool that opens a URL beside the conversation (in T3 Code:
-`preview_open`), and the person asked to see it, open it there.
+Give the person the `url` for the full viewer. The `preview` link opens
+a read-only page. Both links require the person's existing access.
+For a browser panel, open `preview` or run `canvi preview ID --t3`
+when asked to open it in T3 Code. Use `canvi preview ID --v N` to
+pin the files to a specific version.
+
+For an inline reply, use the optional `canvi-inline` skill when requested
+or enabled by the user's instructions. Pass the final `url` and `version`.
+If inline rendering is unavailable, return the checked link.
 
 The page:
 

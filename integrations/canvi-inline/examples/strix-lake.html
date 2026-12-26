@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strix Lake</title>
+<style>
+:root { color-scheme:light dark; --ink:var(--foreground,light-dark(#1e3039,#ecf2f4)); --rule:color-mix(in srgb,var(--ink) 15%,transparent); --soft:color-mix(in srgb,var(--ink) 7%,transparent) }
+* { box-sizing:border-box }
+body { margin:0; font:14px/1.4 var(--font-sans,system-ui,sans-serif); color:var(--ink) }
+main { margin:auto; max-width:1100px; user-select:none }
+figure { position:relative; overflow:hidden; margin:0; border-radius:var(--radius,12px); cursor:ew-resize; touch-action:pan-y }
+canvas { display:block; width:100%; object-fit:cover; aspect-ratio:1280/620 }
+figcaption { pointer-events:none; position:absolute; inset:auto 0 0; display:flex; justify-content:space-between; align-items:end; padding:42px 3% 2.4%; color:white; background:linear-gradient(transparent,rgba(5,13,33,.68)) }
+h1 { font-size:clamp(19px,3.2vw,28px); line-height:1.1; font-weight:600; letter-spacing:-.035em; margin:0 }
+time { font:500 clamp(15px,2.5vw,21px)/1.15 var(--font-mono,ui-monospace,monospace); letter-spacing:-.04em }
+.controls,nav,button { display:flex; align-items:center }
+.controls { gap:14px; padding:6px; margin-top:6px; border-radius:var(--radius,12px); background:var(--background,Canvas) }
+button { flex:none; cursor:pointer; font:inherit; color:inherit; border:1px solid transparent; background:transparent; min-height:36px; padding:0 11px; border-radius:24px; justify-content:center; gap:6px; font-size:13px; font-weight:520 }
+button[aria-pressed="true"] { background:var(--soft); border-color:var(--rule) }
+button:hover { background:var(--soft) }
+:focus-visible { outline:2px solid var(--ring,#f58a44); outline-offset:2px }
+svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
+#play { min-height:38px; width:38px; padding:0; background:var(--ink); color:var(--background,light-dark(white,#152032)) }
+#play svg { fill:currentColor; stroke:none }
+input { --track:linear-gradient(to right,#282669,#876db2 19%,#ffb673 26%,#70b6da 40%,#69b9e1 60%,#ffb055 74%,#ed7380 80%,#4b4294 89%,#1b2860); appearance:none; margin:0 2px; background:transparent; min-width:0; width:100%; flex:1; height:36px; cursor:ew-resize }
+input::-webkit-slider-runnable-track { background:var(--track); height:8px; border-radius:6px }
+input::-moz-range-track { background:var(--track); height:8px; border-radius:6px }
+input::-webkit-slider-thumb { appearance:none; width:17px; height:17px; margin-top:-4.5px; border:2.5px solid #fff; border-radius:50%; background:#20293e; box-shadow:0 0 0 1px #14223c55,0 1px 4px #14223c60 }
+input::-moz-range-thumb { width:13px; height:13px; border:2px solid white; border-radius:50%; background:#20293e }
+@media(max-width:635px) {
+  .controls { flex-wrap:wrap; gap:7px 14px }
+  nav { width:100%; justify-content:space-between }
+  nav button { flex:1; padding:0 4px }
+  canvas { aspect-ratio:1.5 }
+  figcaption { padding:32px 4% 3% }
+}
+@media(max-width:365px){nav button {gap:4px; font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+  <figure title="Drag left or right to change the time">
+    <canvas width="1600" height="775" role="img" aria-label="An alpine lake with a cabin, snowcapped mountains and a reflection that changes with the time of day"></canvas>
+    <figcaption><h1>Strix Lake</h1><time></time></figcaption>
+  </figure>
+  <div class="controls">
+    <button id="play" aria-label="Play a day" title="Play a day"><svg viewBox="0 0 24 24"><path d="M6 3L21 12 6 21Z"/></svg></button>
+    <input type="range" min="0" max="1439" value="1080" aria-label="Time of day">
+    <nav aria-label="Jump to time">
+      <button data-hour="6.5"><svg viewBox="0 0 24 24"><path d="M2 17h20M5 21h14M6 17a6 6 0 0 1 12 0M12 2v6m-3-3 3-3 3 3M3 9l2 2m16-2-2 2"/></svg>Dawn</button>
+      <button data-hour="12"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>Noon</button>
+      <button data-hour="18"><svg viewBox="0 0 24 24"><path d="M2 17h20M5 21h14M6 17a6 6 0 0 1 12 0M12 2v6m-3-3 3 3 3-3M3 9l2 2m16-2-2 2"/></svg>Dusk</button>
+      <button data-hour="22"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>Night</button>
+    </nav>
+  </div>
+</main>
+<script>
+const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d')
+const range = document.querySelector('input'), time = document.querySelector('time')
+const presets = document.querySelectorAll('[data-hour]'), play = document.querySelector('#play')
+const W = 1280, H = 620, shore = 389, scale = canvas.width / W
+ctx.scale(scale, scale)
+
+// Sky, horizon, sunlight, distant rock, light and shadow, forest, near bank, water.
+const palettes = [
+  [0,   '08102f 1e3770 6084a5 effaff 414f86 5d78a3 19244e 102544 071326 124063'],
+  [4.7, '161744 544989 da8c96 fff6d0 7869a1 9a88bc 343364 202852 0b1830 30507b'],
+  [6.5, '6861a2 f29b9a ffd792 fff6ce d28ca2 f4b29d 765081 443e73 181e40 6f6ba3'],
+  [9,   '2d81b3 87c9d8 ffe5ae fff4db 7499ba a3bcc4 507698 255c75 103d49 267d93'],
+  [12,  '226bad 74c5ee c6ebec fffff0 659bbf a2becb 3f7193 236175 103a46 11708c'],
+  [16,  '4069a5 84b6d0 ffe3b4 fff6d0 7395bc b9adbb 405e8c 2b5679 132f4a 287792'],
+  [18,  '48488e e07985 ffbe68 fff1ad c47382 f59676 643e65 3a3359 151a35 5e4272'],
+  [19.4,'26265e 964783 fc8662 ffe6a2 904f78 bd6579 432e5d 29284f 101730 453363'],
+  [21,  '0a123a 343578 836e9a f4faff 49477e 7378a9 282452 151d43 09132a 18325c'],
+  [24,  '08102f 1e3770 6084a5 effaff 414f86 5d78a3 19244e 102544 071326 124063']
+].map(([h,s]) => [h,s.split(' ').map(c => c.match(/../g).map(v => parseInt(v,16)))])
+const lerp = (a,b,t) => a+(b-a)*t
+const clamp = v => Math.max(0,Math.min(1,v))
+const {sin,cos,PI} = Math
+let seed
+function rand() {
+  seed = (Math.imul(seed,1664525)+1013904223) >>> 0
+  return seed/4294967296
+}
+function palette(h) {
+  const i = palettes.findIndex(([end]) => end>h)
+  const [a,A] = palettes[i-1], [b,B] = palettes[i]
+  return A.map((c,j) => 'rgb('+c.map((v,k) => Math.round(lerp(v,B[j][k],(h-a)/(b-a))))+')')
+}
+function gradient(y,end,...colors) {
+  const g=ctx.createLinearGradient(0,y,0,end)
+  colors.forEach((c,i) => g.addColorStop(i/(colors.length-1),c))
+  return g
+}
+function path(points,color,fill=true,width=1) {
+  ctx.beginPath()
+  for(const [x,y] of points) ctx.lineTo(x,y)
+  if(fill){ctx.fillStyle=color;ctx.fill()}
+  else {ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()}
+}
+function disc(x,y,r,color) {
+  ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,2*PI);ctx.fill()
+}
+function glow(x,y,r,color,opacity) {
+  const g=ctx.createRadialGradient(x,y,0,x,y,r)
+  g.addColorStop(0,color);g.addColorStop(1,'transparent')
+  ctx.save();ctx.globalAlpha*=opacity;ctx.globalCompositeOperation='screen'
+  disc(x,y,r,g);ctx.restore()
+}
+// Subdivide each ridgeline once. The same peaks and trees persist through the day.
+function ridge(points,roughness) {
+  function line(a,b) {
+    const dx=b[0]-a[0]
+    if(dx<5) return [a]
+    const mid=[a[0]+dx/2,(a[1]+b[1])/2+(rand()-.5)*Math.pow(dx,.79)*roughness]
+    return line(a,mid).concat(line(mid,b))
+  }
+  return points.slice(1).flatMap((b,i) => line(points[i],b)).concat([points.at(-1)])
+}
+function pine(x,y,h,w=.21) {
+  const p=[[x,y-h]], q=[]
+  for(let i=1;i<=12;i++){
+    const v=i/13, r=(.13+v)*w*h, yy=y-h*(1-v)
+    p.push([x-r*(.57+rand()*.48),yy],[x-r*.28,yy-h*.03])
+    q.unshift([x+r*.28,yy-h*.03],[x+r*(.55+rand()*.47),yy])
+  }
+  return [...p,[x-h*.022,y],[x+h*.022,y],...q]
+}
+function hill(base,height) {
+  const line=ridge(base,.22), forest=new Path2D()
+  for(let i=1;i<line.length;i++){
+    const [x,y]=line[i]
+    if(height===0 || rand()<.13) continue
+    const p=pine(x,y+3,height*(.16+rand()**2)*(.55+.45*Math.abs(x/640-1)))
+    forest.moveTo(...p[0]);for(const v of p) forest.lineTo(...v)
+    forest.closePath()
+  }
+  return {line,forest}
+}
+function drawHill({line,forest},color,bottom=shore) {
+  ctx.fillStyle=color;ctx.fill(forest)
+  path([...line,[line.at(-1)[0],bottom],[line[0][0],bottom]],color)
+}
+seed=23
+const far=hill([[0,213],[197,180],[428,224],[555,186],[648,254],[700,216],[789,266],[841,256],[920,287],[1113,196],[1280,210]],0)
+const mountains=ridge([[0,187],[97,223],[162,175],[206,207],[267,170],[321,130],[348,134],[393,83],[454,147],[468,139],[517,201],[547,198],[642,257],[702,254],[793,307],[916,295],[990,249],[1074,157],[1112,185],[1174,136],[1280,196]],.42)
+const mid=hill([[0,230],[160,219],[272,272],[401,248],[490,298],[620,313],[788,362],[935,310],[1025,319],[1181,236],[1280,245]],10)
+const wood=hill([[0,257],[130,291],[269,283],[456,348],[609,365],[695,394],[800,399],[937,366],[1070,328],[1280,280]],30)
+const island=hill([[0,308],[150,333],[270,357],[381,392],[472,432]],69)
+const east=hill([[900,407],[993,388],[1082,378],[1280,327]],78)
+const leftBank=hill([[0,420],[142,462],[206,519],[270,590],[362,649]],41)
+const rightBank=hill([[934,655],[1050,589],[1175,503],[1280,424]],35)
+const trees=[[18,510,420],[86,510,274],[128,519,331],[177,505,184],[220,427,132],[241,421,93],[1092,396,104],[1144,399,199],[1166,399,140],[1202,398,305],[1250,434,260],[1275,481,387]].map(t=>pine(...t))
+const flakes=Array.from({length:430},()=>[W*rand(),330*rand(),rand()**4*1.6+.35])
+function sky(h,night,top,middle,horizon,light) {
+  ctx.fillStyle=gradient(0,shore*.87,top,middle,horizon)
+  ctx.fillRect(0,0,W,shore)
+  const arc=(h-12.5)*PI/13.7
+  const x=734+128*sin(arc), y=85+212*(1-cos(arc))+43*Math.min(0,sin(arc))
+  if(night>0){
+    ctx.globalAlpha=night
+    for(const [x,y,s] of flakes) disc(x,y,s,'#f8fdff')
+    // Two curtains of light with a feathered upper edge.
+    for(let k=0;k<2;k++){
+      const color=k?'#a0a4ff':'#35ffba'
+      for(let i=0;i<180;i++){
+        const j=i/180
+        const px=90+i*6, py=125+40*k+sin(6*j+2*k)*35+32*cos(j*10+h*.65)
+        ctx.globalAlpha=night*(.22+.33*rand())*sin(j*PI)
+        ctx.fillStyle=gradient(py-160,py+16,'transparent',color,'transparent')
+        ctx.fillRect(px,py-160,6,176)
+      }
+    }
+    ctx.globalAlpha=clamp((night-.36)/.64)
+    const mx=638+142*sin((h+2)*PI/12), my=82+42*(1-cos((h+2)*PI/12))
+    glow(mx,my,100,'#a2eeff',.25)
+    disc(mx,my,25,'#fbf9e2')
+    ctx.globalAlpha=1
+  }
+  if(y<420){
+    ctx.globalAlpha=1-night
+    glow(x,y,304,'#ffb147',.78)
+    glow(x,y,122,'#ffdc7d',.65)
+    disc(x,y,47,light)
+    ctx.globalAlpha=1
+  }
+  seed=911
+  for(let i=0;i<21;i++){
+    const cx=rand()*W, cy=68+rand()*198, w=rand()*192+30
+    ctx.globalAlpha=(.09+rand()*.19)*(1-night*.82)
+    path([[cx-w,cy],[cx-w*.28,cy-4],[cx,cy-10],[cx+w*.15,cy-9],[cx+w*.28,cy-5],[cx+w*.47,cy-6],[cx+w,cy]],horizon)
+  }
+  ctx.globalAlpha=1
+  return x
+}
+function peaks(distant,lit,shade,fog,night,light) {
+  drawHill(far,distant)
+  ctx.save()
+  path([...mountains,[W,shore],[0,shore]],shade)
+  ctx.clip()
+  // Jagged facets on the sunlit face of each summit.
+  seed=16
+  for(let i=0;i<mountains.length-3;i+=3){
+    const a=mountains[i], b=mountains[i+3]
+    const length=35+rand()*148
+    if(b[1]<a[1]-2) continue
+    ctx.globalAlpha=.25+rand()*.55
+    path([a,b,[b[0]+rand()*46,b[1]+length*.52],[a[0]-length*.19,a[1]+length]],lit)
+  }
+  ctx.globalAlpha=1
+  const snow=ridge([[0,139],[195,144],[281,171],[322,179],[332,158],[353,172],[386,136],[399,157],[421,144],[476,194],[514,174],[605,190],[907,182],[1013,190],[1071,210],[1099,195],[1134,221],[1163,192],[1200,206],[1280,199]],1.42)
+  path([[0,0],[W,0],...snow.reverse()],gradient(78,224,light,lit))
+  ctx.globalAlpha=night*.85
+  path([[0,0],[W,0],...snow],gradient(78,224,'#84acd3',lit))
+  ctx.globalAlpha=.6
+  path([[387,82],[366,128],[353,128],[319,193],[182,213],[54,160],[0,150],[0,0],[393,0]],shade)
+  path([[475,130],[469,167],[439,201],[465,166],[444,186]],shade)
+  path([[1075,156],[1063,198],[1042,219],[996,246],[1023,176]],shade)
+  ctx.globalAlpha=.5
+  ctx.fillStyle=gradient(154,364,'transparent',fog)
+  ctx.fillRect(0,145,W,260)
+  ctx.restore()
+}
+function cabin(x,y,night,near) {
+  ctx.save();ctx.translate(x,y)
+  ctx.fillStyle='#412937';ctx.fillRect(25,-65,9,32)
+  path([[-46,0],[-46,-38],[6,-38],[6,0]],'#452e35')
+  path([[4,0],[4,-40],[33,-68],[63,-36],[63,0]],'#895040')
+  for(let i=-32;i<0;i+=5) path([[-45,i],[61,i]],'#201c315f',false,2)
+  path([[-59,-33],[-24,-71],[34,-71],[2,-33]],near)
+  path([[-60,-32],[-24,-72],[34,-72],[72,-32],[64,-30],[34,-64],[4,-30]],'#281f31')
+  path([[-60,-34],[-24,-72],[34,-72],[73,-34]],'#bc7560',false,2.5)
+  path([[24,0],[24,-27],[41,-27],[41,0]],'#281f31')
+  ctx.fillStyle=night>.1?'#ffb14c':'#ffda8f'
+  for(const [a,b] of [[-34,-23],[-19,-23],[11,-22],[47,-22],[30,-47]]){
+    ctx.fillRect(a,b,8,12)
+    ctx.fillStyle='#794037';ctx.fillRect(a,b+5,8,1.5)
+    ctx.fillStyle='#ffbb61';glow(a+4,b+5,23,'#ff841b',.52+night*.42)
+  }
+  ctx.restore()
+}
+function render(minutes) {
+  const h=minutes/60
+  const night=clamp(Math.max(6.35-h,h-18.65)/2)
+  const [top,middle,horizon,light,distant,lit,shade,forest,near,water]=palette(h)
+  seed=12
+  const x=sky(h,night,top,middle,horizon,light)
+  peaks(distant,lit,shade,horizon,night,light)
+  drawHill(mid,gradient(218,shore,shade,forest))
+  if(h>5&&h<20){
+    for(const [bx,by,s] of [[640,168,11],[672,154,8],[702,162,6],[681,184,5],[616,184,6]]){
+      path([[bx-s,by-4],[bx-3,by-2],[bx,by+1],[bx+3,by-3],[bx+s,by-5]],near,false,2)
+    }
+  }
+  drawHill(wood,forest)
+  ctx.fillStyle=water;ctx.fillRect(0,shore,W,H-shore)
+  // Mirror the shore in horizontal strips, compressing the distant reflection.
+  seed=764
+  for(let y=shore;y<H;y+=2){
+    const t=(y-shore)/(H-shore)
+    const dx=(rand()-.5)*26*t+sin(y*.38)*t*6
+    const dy=shore-4-(y-shore)*1.11+rand()*7*t
+    ctx.drawImage(canvas,0,dy*scale,canvas.width,3*scale,dx-6,y,W+12,2.1)
+  }
+  ctx.globalAlpha=.44
+  ctx.fillStyle=gradient(shore,H,'transparent',water,near)
+  ctx.fillRect(0,shore,W,H-shore)
+  for(let i=0;i<470;i++){
+    const cy=shore+rand()*(H-shore), cx=rand()*W
+    ctx.globalAlpha=rand()*.25
+    ctx.fillStyle=rand()>.5?horizon:near
+    ctx.fillRect(cx,cy,5+rand()*42,rand()*1.8+.4)
+  }
+  ctx.globalAlpha=1
+  const reflection=lerp(x,638+142*sin((h+2)*PI/12),night)
+  for(let i=0;i<118;i++){
+    const t=rand(),cx=reflection+(rand()+rand()-1)*(46+150*t)
+    ctx.globalAlpha=(1-t*.65)*rand()*(.75-.5*night)
+    ctx.fillStyle=light;ctx.fillRect(cx,shore+5+t*198,2+rand()*(18+t*35),1+rand()*2)
+  }
+  ctx.globalAlpha=1
+  drawHill(east,near,408)
+  path([[900,406],[1070,392],[1280,389],[1280,450],[1140,417]],near)
+  drawHill(island,near,433)
+  path([[0,429],[265,420],[424,425],[512,435],[381,438],[0,467]],near)
+  cabin(334,421,night,near)
+  for(let i=0;i<31;i++){
+    ctx.globalAlpha=(.17+.33*night)*rand()
+    ctx.fillStyle='#ffb350';ctx.fillRect(330+rand()*57,439+rand()*71,rand()*21,1.8)
+  }
+  ctx.globalAlpha=1
+  path([[377,434],[445,439],[483,462],[465,462]],near)
+  for(const p of [451,480]) path([[p,454],[p,473]],near,false,4)
+  // A pair of paddlers, far enough offshore to give the peaks scale.
+  const bx=690, by=515
+  path([[bx-54,by-8],[bx-21,by-2],[bx+33,by-2],[bx+53,by-9],[bx+44,by+3],[bx+31,by+6],[bx-39,by+6]],near)
+  for(const px of [bx-19,bx+14]){
+    disc(px,by-21,5,near)
+    path([[px-9,by],[px-5,by-16],[px+2,by-18],[px+12,by]],near)
+    path([[px-6,by-13],[px+24,by+13]],near,false,2.5)
+    path([[px+17,by+8],[px+25,by+14]],near,false,5)
+  }
+  ctx.globalAlpha=.45
+  path([[645,525],[721,525],[734,527],[656,529]],near)
+  ctx.globalAlpha=1
+  for(const p of trees) path(p,near)
+  drawHill(leftBank,near,H)
+  drawHill(rightBank,near,H)
+}
+let frame=0, playing=false, current=Number(range.value)
+function show(value) {
+  current=(Math.round(value)+1440)%1440
+  const h=Math.floor(current/60), m=String(current%60).padStart(2,'0')
+  time.dateTime=String(h).padStart(2,'0')+':'+m
+  time.textContent=(h%12||12)+':'+m+(h<12?' AM':' PM')
+  range.value=current
+  range.setAttribute('aria-valuetext',time.textContent)
+  for(const button of presets) button.setAttribute('aria-pressed',Number(button.dataset.hour)*60===current)
+  render(current)
+}
+function stop() {
+  cancelAnimationFrame(frame)
+  playing=false
+  play.title='Play a day'
+  play.setAttribute('aria-label',play.title)
+  play.querySelector('path').setAttribute('d','M6 3L21 12 6 21Z')
+}
+play.onclick=()=>{
+  const wasPlaying=playing
+  stop()
+  if(wasPlaying) return
+  playing=true
+  play.title='Pause'
+  play.setAttribute('aria-label',play.title)
+  play.querySelector('path').setAttribute('d','M5 4H10V20H5ZM14 4H19V20H14Z')
+  const from=current,start=performance.now()
+  function tick(t){
+    const next=Math.max(0,t-start)*.06
+    if(next>=1440){show(from);stop();return}
+    if(Math.round(from+next)%1440!==current) show(from+next)
+    frame=requestAnimationFrame(tick)
+  }
+  frame=requestAnimationFrame(tick)
+}
+for(const button of presets) button.onclick=()=>{
+  stop()
+  const end=Number(button.dataset.hour)*60
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches) return show(end)
+  const from=current, delta=((end-current+2160)%1440)-720, start=performance.now()
+  function move(t) {
+    const s=clamp((t-start)/650)
+    show(from+delta*s*s*(3-2*s))
+    if(s<1) frame=requestAnimationFrame(move)
+  }
+  frame=requestAnimationFrame(move)
+}
+range.oninput=()=>{stop();show(Number(range.value))}
+const view=document.querySelector('figure')
+let grab
+view.onpointerdown=e=>{
+  if(e.button!==0) return
+  stop()
+  grab={x:e.clientX,minute:current}
+  view.setPointerCapture(e.pointerId)
+}
+view.onpointermove=e=>{
+  if(grab && view.hasPointerCapture(e.pointerId)) show(grab.minute+(e.clientX-grab.x)*1440/view.clientWidth)
+}
+view.onlostpointercapture=()=>{grab=null}
+document.addEventListener('visibilitychange',()=>{if(document.hidden) stop()})
+show(current)
+</script>
+</body>
+</html>
