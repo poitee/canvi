@@ -24,6 +24,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"reflect"
@@ -121,6 +122,7 @@ func ok(w http.ResponseWriter, v any) {
 // answer 404, the same as ones that do not exist.
 func (sv *Server) api(min int, h func(http.ResponseWriter, *http.Request, *ctx)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		c := &ctx{login: sv.who(r)}
 		if c.login == "" {
 			fail(w, 401, "no tailnet identity on this request")
@@ -142,7 +144,6 @@ func (sv *Server) api(min int, h func(http.ResponseWriter, *http.Request, *ctx))
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute)) // a body may be large, not endless
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		// Where an agent published from. It becomes an argument to a command on
 		// that machine, so it is a plain name or nothing.
 		json.Unmarshal([]byte(r.Header.Get("X-Canvi-Actor")), &c.actor)
@@ -244,9 +245,9 @@ type view struct {
 	Found string          `json:"found,omitempty"` // in a search: where in its text the words were
 }
 
-// show is an artifact as one person may see it. Who else it is shared with is
+// describe is an artifact as one person may see it. Who else it is shared with is
 // the owner's business, and where its agent runs is its editors'.
-func (sv *Server) show(m *Meta, login string, files bool) view {
+func (sv *Server) describe(m *Meta, login string) view {
 	c, r := *m, role(m, login)
 	if r < 5 {
 		c.Grants = nil
@@ -260,6 +261,11 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 			v.Role = name
 		}
 	}
+	return v
+}
+
+func (sv *Server) show(m *Meta, login string, files bool) view {
+	v := sv.describe(m, login)
 	if m.Head > 0 {
 		f, caps, _ := sv.st.Files(m.ID, m.Head)
 		if v.Caps = caps; files {
@@ -354,7 +360,18 @@ func folderName(s string) (string, bool) {
 }
 
 func (sv *Server) get(w http.ResponseWriter, r *http.Request, c *ctx) {
-	ok(w, sv.show(c.m, c.login, true))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	m := *c.m
+	m.Head = n
+	out := sv.show(&m, c.login, true)
+	if n > 0 && out.Files == nil {
+		fail(w, 404, "version unavailable")
+		return
+	}
+	ok(w, out)
 }
 
 // create makes an empty artifact, or one layered on a type. For a type it
@@ -601,17 +618,47 @@ func (sv *Server) jsonFiles(body io.Reader, cm *Commit) error {
 	return nil
 }
 
-func (sv *Server) pick(c *ctx, r *http.Request) int {
-	if n, err := strconv.Atoi(r.URL.Query().Get("v")); err == nil && n > 0 && n <= c.m.Head {
-		return n
+// An explicit version is a pin. Never substitute the latest for an
+// unavailable historical file, manifest, preview or export.
+func requestedVersion(r *http.Request, head int) (int, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, errInvalid
 	}
-	return c.m.Head
+	if !q.Has("v") {
+		return head, nil
+	}
+	n, err := strconv.Atoi(q.Get("v"))
+	if err != nil || n < 1 || len(q["v"]) != 1 {
+		return 0, errInvalid
+	}
+	if n > head {
+		return 0, errNotFound
+	}
+	return n, nil
+}
+
+func (sv *Server) pick(w http.ResponseWriter, c *ctx, r *http.Request) (int, bool) {
+	n, err := requestedVersion(r, c.m.Head)
+	if err == errInvalid {
+		fail(w, 400, "choose a single positive version")
+		return 0, false
+	}
+	if err != nil {
+		fail(w, 404, "version unavailable")
+		return 0, false
+	}
+	return n, true
 }
 
 // file returns raw bytes for tools. It is never rendered: served from the
 // API origin as HTML it would run with the viewer's authority.
 func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
-	files, _, err := sv.st.Files(c.m.ID, sv.pick(c, r))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	files, _, err := sv.st.Files(c.m.ID, n)
 	f, has := files[r.PathValue("path")]
 	if err != nil || !has {
 		fail(w, 404, "not found")
@@ -620,17 +667,39 @@ func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	b, _ := os.ReadFile(sv.st.BlobPath(f.Hash))
+	b, err := os.ReadFile(sv.st.BlobPath(f.Hash))
+	if err != nil || int64(len(b)) != f.Size {
+		fail(w, 500, "file unavailable")
+		return
+	}
 	w.Write(b)
 }
 
 func (sv *Server) view(w http.ResponseWriter, r *http.Request, c *ctx) {
-	n, pin := sv.pick(c, r), 0
-	if n != c.m.Head {
-		pin = n // an old version is pinned; the latest follows the head
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
 	}
-	_, caps, _ := sv.st.Files(c.m.ID, n)
-	ok(w, map[string]any{"v": n, "head": c.m.Head, "caps": caps, "src": "/c/" + sv.st.Sign(c.m.ID, pin, 24*time.Hour) + "/index.html"})
+	pin := 0
+	if r.URL.Query().Has("v") {
+		pin = n // only an unversioned preview follows the head
+	}
+	out := map[string]any{"v": n, "head": c.m.Head, "src": "about:blank"}
+	if n > 0 {
+		_, caps, err := sv.st.Files(c.m.ID, n)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		out["caps"], out["src"] = caps, sv.frameURL(c.m.ID, pin)
+	}
+	// On first open the viewer needs the role and title too. Gallery cards
+	// and version switches can keep using the smaller response.
+	if r.URL.Query().Get("open") == "1" {
+		out["artifact"] = sv.describe(c.m, c.login)
+		out["login"] = c.login
+	}
+	ok(w, out)
 }
 
 // content serves one version's files under its token. The token says which
