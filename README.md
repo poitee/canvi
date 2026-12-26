@@ -148,11 +148,13 @@ remain are limits of the design, written down under
 
 ## Tests
 
-    cd canvi && go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
+    cd canvi
+    go test ./...
+    go build -o canvi .
+    node test/e2e.mjs      # Node 22+ and Chromium
 
-There are no unit tests. All 60 tests start the real server, drive it with the
-real command line as an agent would, and open real pages in headless Chromium
-as a person would. Only the `t3` command is replaced by a stub.
+The browser suite starts a real server and drives the CLI and Chromium.
+It substitutes a local stub for `t3`.
 
 ## What is in this repository
 

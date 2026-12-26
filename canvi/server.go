@@ -199,12 +199,11 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /c/{token}/{path...}", sv.content)
 
 	web, _ := fs.Sub(assets, "web")
-	static := http.FileServerFS(web)
 	shell := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		http.ServeFileFS(w, r, web, "index.html")
 	}
-	mux.Handle("GET /_/", http.StripPrefix("/_/", static))
+	mux.Handle("GET /_/", webFiles(web))
 	mux.HandleFunc("GET /_/{$}", http.NotFound) // the shell is served only with its policy, at / and /a/ID
 	mux.HandleFunc("GET /a/{id}", shell)
 	mux.HandleFunc("GET /{$}", shell)
@@ -685,15 +684,46 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	h.Set("Content-Type", ct)
+	// Stream media from the authorized file. A seek or a metadata request
+	// should not pull a whole movie into memory.
+	if strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") {
+		file, err := os.Open(sv.st.BlobPath(f.Hash))
+		if err != nil {
+			http.Error(w, "not found", 404)
+			return
+		}
+		defer file.Close()
+		http.ServeContent(w, r, p, time.Time{}, file)
+		return
+	}
 	b, err := os.ReadFile(sv.st.BlobPath(f.Hash))
 	if err != nil {
 		http.Error(w, "not found", 404)
 		return
 	}
-	// A page being navigated to gets its runtime before any of its own script.
-	// A page reading a file with fetch gets the bytes as stored.
+	// A navigation gets the runtime before any page script. A fetch reads
+	// the original file, including when both representations use gzip.
+	var prefix []byte
 	if d := r.Header.Get("Sec-Fetch-Dest"); strings.HasPrefix(ct, "text/html") && (d == "iframe" || d == "document") && !content {
-		w.Write([]byte(`<!doctype html><script src="` + sv.url + `/_/rt.js"></script>`))
+		prefix = []byte(`<!doctype html><script src="` + sv.url + `/_/rt.js"></script>`)
+	}
+	// Reuse compressed bytes only for a verified built-in script. Large
+	// published text is compressed for this response alone.
+	if m.Type != "" && !strings.Contains(p, "/") && path.Ext(p) == ".js" && wantsGzip(w, r) {
+		if data := packed().editors[sha256.Sum256(b)].bytes(); data != nil {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(data)))
+			b = data
+		}
+	} else if (m.Type == "" || content) && len(b) >= 4096 && compressible(ct) && wantsGzip(w, r) {
+		if data := compressPage(prefix, b); data != nil {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(data)))
+			prefix, b = nil, data
+		}
+	}
+	if len(prefix) > 0 {
+		w.Write(prefix)
 	}
 	w.Write(b)
 }
