@@ -83,6 +83,7 @@ html, body, #app { height: 100%; }
 .linkbar { position: absolute; inset: 100% 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .linkbar a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-underline-offset: 3px; }
 .stage { flex: 1; min-height: 0; display: flex; }
+.stage .empty { margin: auto; }
 .frame { flex: 1; min-width: 0; border: 0; background: #fff; }
 .rail { width: min(340px, 100%); overflow-y: auto; border-left: 1px solid var(--line); background: var(--bg); }
 .rail[hidden] { display: none; }

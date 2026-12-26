@@ -246,11 +246,12 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
 ## Tests
 
-    go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
+    go test ./...
+    go build -o canvi .
+    node test/e2e.mjs      # Node 22+ and Chromium
 
-There are no unit tests. Every one of the 60 tests starts the real server, drives it with
-the real command line as an agent would, and opens real pages in headless
-Chromium as a person would. Only the `t3` command is replaced by a stub.
+The browser suite starts a real server and drives the CLI and Chromium.
+It substitutes a local stub for `t3`.
 
 ## Notices
 

@@ -78,7 +78,7 @@ export async function launch() {
       return r.result.value
     }
     // The artifact frame has an opaque origin, so Chromium runs it out of process.
-    const frameSession = () => [...sessions].find(([, t]) => t.type === 'iframe' && t.url.includes('/c/'))?.[0]
+    const frameSession = src => [...sessions].find(([, t]) => t.type === 'iframe' && (src ? t.url === src : t.url.includes('/c/')))?.[0]
     const until = async (what, fn, ms = 8000) => {
       for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) {
         try {
@@ -91,10 +91,13 @@ export async function launch() {
     return {
       logs,
       eval: expr => evalIn(sessionId, expr),
-      frame: async expr => evalIn(await until('the artifact frame', frameSession), expr),
+      frame: async (expr, src) => evalIn(await until('the artifact frame', () => frameSession(src)), expr),
       until,
       waitFor: (expr, ms) => until(expr, () => evalIn(sessionId, expr), ms),
-      waitForFrame: (expr, ms) => until('frame: ' + expr, async () => evalIn(frameSession(), expr), ms),
+      waitForFrame: (expr, ms, src) => until('frame: ' + expr, async () => {
+        const sid = frameSession(src)
+        return sid && evalIn(sid, expr)
+      }, ms),
       screenshot: async file => writeFileSync(file, Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, sessionId)).data, 'base64')),
       resize: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: width < 600 }, sessionId),
       key: async k => { // a real keystroke, wherever the keyboard is: a character, or a key by its name

@@ -275,6 +275,23 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 	return v
 }
 
+// Cards omit files, grants and subscriptions. Only the first batch in grid
+// mode also carries the information needed to start a read-only frame.
+type galleryCard struct {
+	Preview  *previewFrame `json:"preview,omitempty"`
+	Shared   bool          `json:"shared,omitempty"` // owner-only indication, never the grant list
+	ID       string        `json:"id"`
+	Head     int           `json:"head,omitempty"`
+	Title    string        `json:"title"`
+	Owner    string        `json:"owner"`
+	Type     string        `json:"type,omitempty"`
+	Folder   string        `json:"folder,omitempty"`
+	Access   string        `json:"access"`
+	Updated  time.Time     `json:"updated"`
+	Archived bool          `json:"archived,omitempty"`
+	Found    string        `json:"found,omitempty"`
+}
+
 // list answers with what a person may see, newest first, narrowed by q (words
 // to find: in names first, then in what the artifacts say), type, folder and
 // archived=1. What is archived is left out unless it is asked for or searched
@@ -284,6 +301,8 @@ func (sv *Server) list(w http.ResponseWriter, r *http.Request, c *ctx) {
 	q := r.URL.Query()
 	words, paged := strings.Fields(strings.ToLower(q.Get("q"))), q.Has("limit")
 	kinds, folders, archived := map[string]int{"page": 0}, map[string]int{}, 0
+	gallery := paged && q.Get("gallery") == "1"
+	recent := []map[string]string{}
 	var named, said []*Meta // the words are in its name, or only in what it says
 	found := map[string]string{}
 each:
@@ -301,12 +320,19 @@ each:
 		case m.Archived:
 			archived++
 		default:
+			if gallery && len(recent) < 8 {
+				recent = append(recent, map[string]string{"id": m.ID, "title": m.Title})
+			}
 			if kinds[k]++; m.Folder != "" {
 				folders[m.Folder]++
 			}
 		}
 		if (q.Has("type") && k != q.Get("type")) || (!q.Has("type") && paged && k == "type") || (q.Has("folder") && m.Folder != q.Get("folder")) ||
 			(m.Archived != (q.Get("archived") == "1") && (len(words) == 0 || q.Has("archived"))) {
+			continue
+		}
+		if len(words) == 0 {
+			named = append(named, m)
 			continue
 		}
 		name := strings.ToLower(m.Title + "\n" + m.Folder + "\n" + m.ID)
@@ -340,17 +366,32 @@ each:
 		hits = hits[min(max(offset, 0), total):]
 		hits = hits[:min(max(limit, 0), len(hits))]
 	}
-	items := []view{}
-	for _, m := range hits {
-		v := sv.show(m, c.login, false)
-		v.Found = found[m.ID]
-		items = append(items, v)
+	result := map[string]any{"total": total, "kinds": kinds, "folders": folders, "archived": archived}
+	if gallery {
+		cards := make([]galleryCard, 0, len(hits))
+		for i, m := range hits {
+			card := galleryCard{ID: m.ID, Head: m.Head, Title: m.Title, Owner: m.Owner, Type: m.Type, Folder: m.Folder,
+				Access: m.Access, Shared: m.Owner == c.login && len(m.Grants) > 0, Updated: m.Updated, Archived: m.Archived, Found: found[m.ID]}
+			if i < 4 && q.Get("previews") == "1" {
+				card.Preview = sv.previewFrame(m.ID, m.Head)
+			}
+			cards = append(cards, card)
+		}
+		result["items"], result["recent"], result["login"] = cards, recent, c.login
+	} else {
+		items := make([]view, 0, len(hits))
+		for _, m := range hits {
+			v := sv.show(m, c.login, false)
+			v.Found = found[m.ID]
+			items = append(items, v)
+		}
+		if !paged {
+			ok(w, items)
+			return
+		}
+		result["items"] = items
 	}
-	if !paged {
-		ok(w, items)
-		return
-	}
-	ok(w, map[string]any{"items": items, "total": total, "kinds": kinds, "folders": folders, "archived": archived})
+	ok(w, result)
 }
 
 // folderName is a folder as it is kept: one line, of a length that fits a sidebar.

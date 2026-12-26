@@ -735,7 +735,9 @@ class Component extends DCLogic { renderVals() { return {}; } }
 </html>
 `
 let canvas, cp
-const shadow = title => `[...document.querySelectorAll('.board')].find(b => b.querySelector('.label').textContent === ${JSON.stringify(title)}).querySelector('.surface').shadowRoot`
+// Parallel file reads can mount the boards in any order. Use the visible title.
+const boardByTitle = title => `[...document.querySelectorAll('.board')].find(b => b.querySelector('.label').textContent === ${JSON.stringify(title)})`
+const shadow = title => `${boardByTitle(title)}.querySelector('.surface').shadowRoot`
 const setField = (label, value) => cp.frame(`(() => { const i = [...document.querySelectorAll('#panel .field')].find(f => f.firstChild.textContent === ${JSON.stringify(label)}).querySelector('input, textarea, select'); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change')) })()`)
 const saved = () => cp.waitForFrame(`/^Saved/.test(document.getElementById('status').textContent)`)
 const status = () => cp.frame(`document.getElementById('status').textContent`)
@@ -885,14 +887,14 @@ await test('slides: a long deck opens on its first slide, and artboards too smal
   canvi(['publish', join(tmp, 'long'), '--id', id])
   const p = await browser.open(`${url}/a/${id}`)
   await p.resize(390, 800)
-  const first = () => p.frame(`(() => { const r = document.querySelector('.board')?.getBoundingClientRect(); return r && [Math.round(r.left), Math.round(r.width), innerWidth] })()`)
+  const first = () => p.frame(`(() => { const r = ${boardByTitle('Slide 1')}?.getBoundingClientRect(); return r && [Math.round(r.left), Math.round(r.width), innerWidth] })()`)
   await p.until('the canvas at phone width', async () => { const f = await first(); return f && f[2] === 390 && f[1] > 300 }) // the view follows the screen until it is moved
   const [left, width, screen] = await first()
   assert.ok(left >= 0 && width > screen * 0.8 && left + width <= screen, `the first slide fills the phone: ${left} ${width} ${screen}`)
-  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'flex')
+  assert.equal(await p.frame(`getComputedStyle(${boardByTitle('Slide 1')}.querySelector('.label')).display`), 'flex')
   await p.frame(`document.getElementById('fit').click()`) // Fit still shows everything
   assert.ok((await first())[1] < 48)
-  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'none')
+  assert.equal(await p.frame(`getComputedStyle(${boardByTitle('Slide 1')}.querySelector('.label')).display`), 'none')
   await p.close()
 })
 
@@ -1072,6 +1074,24 @@ await test('on a phone the bars are one row: the title, with a menu at each end'
   await p.close()
 })
 
+await test('an interrupted first publish opens as a draft and follows its first save', async () => {
+  const created = await http('POST', '/api/a', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'New draft' }) })
+  const { artifact: { id } } = await created.json()
+  const view = '/api/a/' + id + '/view'
+  assert.equal((await http('GET', view, { headers: { 'X-Dev-User': 'stranger@test' } })).status, 404)
+  assert.equal((await http('GET', view + '?v=1')).status, 404)
+  const p = await browser.open(url + '/a/' + id)
+  try {
+    await p.waitFor("document.querySelector('.title')?.value === 'New draft' && document.querySelector('.stage .empty')?.textContent === 'No published version yet.'")
+    assert.equal(await p.eval("document.querySelector('.frame').hasAttribute('src')"), false)
+    assert.equal(await p.eval("!!document.querySelector('.tools .transport, .tools select[title=Versions]')"), false)
+    canvi(['publish', file('first-save.html', '<h1>First save</h1>'), '--id', id])
+    await p.waitForFrame("document.querySelector('h1')?.textContent === 'First save'")
+    await p.waitFor("!!document.querySelector('.tools .transport') && document.querySelector('select[title=Versions]')?.value === '1'")
+    assert.ok(await p.eval("!document.querySelector('.frame').hidden && document.querySelector('.stage .empty').hidden"))
+  } finally { await p.close() }
+})
+
 await test('a link out of a page is offered to the viewer, not followed', async () => {
   const id = idOf(canvi(['publish', file('links.html', '<title>Links</title><a id="x" href="https://example.com/docs?q=1">Docs</a>')]))
   const p = await browser.open(`${url}/a/${id}`)
@@ -1084,6 +1104,10 @@ await test('a link out of a page is offered to the viewer, not followed', async 
 })
 
 await test('the shell: the sidebar filters and creates, items on screen are previewed read-only, the cover is moved, scaled and remembered, a page can wear the same look', async () => {
+  // Populate a scrollable run of saved pages, even when this test runs alone.
+  for (let i = 0; i < 24; i++) canvi(['new', 'doc', '--title', 'Scroll fixture ' + i])
+  const sheet = idOf(canvi(['new', 'sheet', '--title', 'Preview fixture']))
+  canvi(['doc', 'set', sheet, 'rows/r1', '{"pos":1,"a":"Preview row"}'])
   canvi(['publish', file('grab.html', '<title>Grabber</title><input id="i"><script>setInterval(() => i.focus(), 30)</script>')])
   const p = await browser.open(url + '/')
   await p.waitFor(`document.querySelectorAll('.item').length > 20`)
@@ -1103,10 +1127,12 @@ await test('the shell: the sidebar filters and creates, items on screen are prev
   assert.equal(await p.eval(`keys + ':' + document.activeElement.tagName`), 'canvi:BODY')
   await p.eval(`[...document.querySelectorAll('.side .menu a')].find(a => a.textContent.startsWith('Sheet')).click()`)
   await p.waitFor(`document.querySelector('h1').textContent === 'Sheet' && document.querySelectorAll('.item').length > 0 && [...document.querySelectorAll('.item .dim')].every(s => s.textContent.startsWith('sheet'))`)
-  // The one sheet is shown as itself, without its toolbar, and cannot be written through the preview.
-  await p.waitForFrame(`document.querySelectorAll('tbody tr').length > 0 && getComputedStyle(document.getElementById('bar')).display === 'none'`)
-  await p.frame(`void canvi.use('db').then(db => db.collection('rows').doc('x').set({ a: 'from a preview' })).catch(e => (window.refused = e.code))`)
-  await p.waitForFrame(`window.refused === 'not_writer'`)
+  // Other sheets can mount first. Check the one that has a saved row.
+  const selector = `document.querySelector('.item a[href="/a/${sheet}"] iframe.in')`
+  const src = await p.waitFor(selector + '?.src')
+  await p.waitForFrame(`document.querySelectorAll('tbody tr').length === 1 && getComputedStyle(document.getElementById('bar')).display === 'none'`, 8000, src)
+  await p.frame(`void canvi.use('db').then(db => db.collection('rows').doc('x').set({ a: 'from a preview' })).catch(e => (window.refused = e.code))`, src)
+  await p.waitForFrame(`window.refused === 'not_writer'`, 8000, src)
   const picture = `getComputedStyle(document.querySelector('.cover i')).backgroundImage.includes('fresco.webp')`
   await p.eval(`document.querySelector('.tile[title=Fresco]').click()`)
   await p.waitFor(picture)
@@ -1158,6 +1184,7 @@ await test('the list: fifty at a time, searched as it is typed in, and each thin
   const press = text => p.eval(`[...document.querySelectorAll('.filing button')].find(b => b.textContent === ${JSON.stringify(text)}).click()`)
   const shown = `document.querySelectorAll('.item').length`
   await p.waitFor(`${shown} === 50 && /^Show more · 50 of \\d+$/.test(document.querySelector('.next').textContent)`)
+  assert.equal(await p.eval("document.querySelectorAll('.item:nth-child(2) iframe').length"), 0)
   const total = +(await p.eval(`document.querySelector('.list header .dim').textContent`))
   await p.eval(`document.querySelector('.next').click()`)
   await p.waitFor(`${shown} === ${Math.min(100, total)} && document.querySelector('.next').hidden === ${total <= 100}`)
@@ -1185,6 +1212,171 @@ await test('the list: fifty at a time, searched as it is typed in, and each thin
   await p.waitFor(`document.querySelector('.top .filing summary')?.textContent === 'Animals' && ${side('Animals')}?.textContent === 'Animals1'`)
   assert.match(canvi(['ls']), /Gallery one {2}\[Animals\]\n/)
   await p.close()
+})
+
+const publish = (name, ...args) => idOf(canvi(['publish', file(name + '.html', '<title>' + name + '</title>one'), ...args]))
+
+await test('page load: sidebar failure keeps the editor and retry refreshes Move', async () => {
+  const id = idOf(canvi(['new', 'doc', '--title', 'Keep my draft']))
+  const p = await browser.open(url + '/?q=' + id)
+  try {
+    await p.waitFor("document.querySelector('.item a[href=\"/a/" + id + "\"]')")
+    await p.eval(`(() => {
+      const real=window.fetch
+      window.fetch=(path,init)=>{
+        if (path!=='/api/a?gallery=1&limit=0') return real(path,init)
+        window.fetch=real
+        return new Promise((resolve,reject)=>window.failSide=()=>reject(Error('offline')))
+      }
+      document.querySelector('.item > a').click()
+    })()`)
+    await p.waitFor("!!window.failSide && !!document.querySelector('.tools .filing')")
+    await p.waitForFrame("document.querySelector('#doc')?.isContentEditable")
+    await p.frame("document.querySelector('#doc').textContent='Unsent draft'")
+    await p.eval("window.failSide()")
+    await p.waitFor("!!document.querySelector('[role=alert]')")
+    assert.ok(await p.eval("!!document.querySelector('.side [role=alert]') && !!document.querySelector('.frame')"))
+    assert.equal(await p.frame("document.querySelector('#doc').textContent"), 'Unsent draft')
+    publish('Retry destination', '--folder', 'Newly arrived')
+    await p.eval("document.querySelector('.side button.retry').click()")
+    await p.waitFor("[...document.querySelectorAll('.tools .filing button')].some(el=>el.textContent==='Newly arrived')")
+    assert.equal(await p.frame("document.querySelector('#doc').textContent"), 'Unsent draft')
+    assert.ok(await p.eval("!!document.querySelector('.side .me') && !document.querySelector('.side [role=alert]')"))
+    assert.ok(!p.logs.some(x=>x.includes('EXCEPTION')))
+  } finally { await p.close() }
+})
+
+await test('page load: missing history and comments can retry without replacing the page', async () => {
+  const id = publish('Working locally')
+  canvi(['comment', 'add', id, 'Saved comment'])
+  const p = await browser.open(url + '/?q=' + id)
+  try {
+    await p.waitFor("document.querySelector('.item > a')")
+    await p.eval(`(() => {
+      const fetchReal=window.fetch, fail=new Set(['/api/a/${id}/v','/api/a/${id}/d/_comments/','/api/machines'])
+      window.fetch=(path,init)=>fail.delete(path) ? Promise.reject(Error('offline')) : fetchReal(path,init)
+      document.querySelector('.item > a').click()
+    })()`)
+    const button = text => `[...document.querySelectorAll('.tools button')].find(b=>b.textContent.trim()==='${text}')`
+    await p.waitFor(button('Retry history') + ' && ' + button('Retry comments'))
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    await p.frame("window.stillHere = 'same frame'")
+    await p.eval(button('Retry history') + '.click()')
+    await p.waitFor("document.querySelector('select[title=Versions]')?.value==='1'")
+    await p.eval(button('Retry comments') + '.click()')
+    await p.waitFor(button('Comments 1'))
+    await p.eval(button('Chat') + '.click()')
+    await p.waitFor("document.querySelector('.rail [role=alert]')?.textContent==='Could not load chat.'")
+    await p.eval("[...document.querySelectorAll('.rail button')].find(b=>b.textContent==='Try again').click()")
+    await p.waitFor("!!document.querySelector('.rail .agent-composer')")
+    assert.equal(await p.frame('window.stillHere'), 'same frame')
+    assert.ok(!p.logs.some(x=>x.includes('EXCEPTION')))
+  } finally { await p.close() }
+})
+
+await test('page load: direct viewer skips the cover, duplicate metadata and closed chat', async () => {
+  const id = publish('Quick report')
+  const p = await browser.open(url + '/a/' + id)
+  try {
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    await p.waitFor("document.querySelector('.title')?.value==='Quick report' && document.querySelector('.me')")
+    const resources = "performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname)"
+    await p.waitFor(resources + ".some(p=>p.endsWith('/d/_comments/'))")
+    const paths = await p.eval(resources)
+    assert.deepEqual(paths.filter(s=>s==='/api/a/'+id || s==='/api/a/'+id+'/view'), ['/api/a/'+id+'/view'])
+    assert.ok(!paths.some(s=>s==='/api/me' || s.endsWith('.webp') || s.endsWith('/chat/') || s==='/api/machines'))
+    await p.eval("[...document.querySelectorAll('.tools button')].find(b=>b.textContent.startsWith('Chat')).click()")
+    await p.waitFor(resources + ".includes('/api/machines') && " + resources + ".includes('/api/a/" + id + "/chat/')")
+  } finally { await p.close() }
+})
+
+await test('page load: the first gallery cards and sidebar share one request', async () => {
+  const id = publish('Cold gallery', '--folder', 'Cold start')
+  const p = await browser.open(url + '/?folder=Cold+start')
+  try {
+    await p.waitFor("document.querySelector('.item iframe.in') && document.querySelector('.side .me')")
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    const paths = await p.eval("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)")
+    assert.deepEqual(paths.filter(path => path.startsWith('/api/')), ['/api/a'])
+    assert.equal(await p.eval("document.querySelector('.item > a').pathname"), '/a/' + id)
+  } finally { await p.close() }
+})
+
+await test('page load: gallery distinguishes individual access without exposing grants', async () => {
+  const id = publish('Sharing status')
+  const cards = async user => {
+    const res = await http('GET', '/api/a?gallery=1&limit=5&q=' + id, { headers: user ? { 'X-Dev-User': user } : {} })
+    return (await res.json()).items.filter(item => item.id === id)
+  }
+  assert.ok(!(await cards())[0].shared)
+  canvi(['share', id, '--grant', 'friend@test=view', '--grant', 'helper@test=comment'])
+  const [own] = await cards()
+  assert.equal(own.shared, true)
+  assert.doesNotMatch(JSON.stringify(own), /friend@test|helper@test|grants/)
+  const [guest] = await cards('friend@test')
+  assert.equal(guest.shared, undefined)
+  assert.doesNotMatch(JSON.stringify(guest), /helper@test|grants/)
+  canvi(['share', id, '--revoke', 'friend@test', '--revoke', 'helper@test'])
+  assert.deepEqual(await cards('friend@test'), [])
+  assert.ok(!(await cards())[0].shared)
+})
+
+await test('page load: a slow search takes priority over Show more', async () => {
+  for (let i = 0; i < 51; i++) await http('POST', '/api/a', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Extra item ' + i }) })
+  const id = publish('Lakeside search')
+  const p = await browser.open(url + '/')
+  try {
+    await p.waitFor("document.querySelectorAll('.item').length === 50 && !document.querySelector('.next').hidden")
+    await p.eval(`(() => {
+      const original = window.fetch
+      window.fetch = (path, init) => {
+        if (!path.startsWith('/api/a?') || !path.includes('q=Lakeside')) return original(path, init)
+        return new Promise((resolve, reject) => {
+          window.finishSearch = () => resolve(original(path, init))
+          init.signal.addEventListener('abort', () => reject(init.signal.reason))
+        })
+      }
+      const input = document.querySelector('.find')
+      input.value = 'Lakeside'
+      input.dispatchEvent(new Event('input'))
+    })()`)
+    await p.waitFor("!!window.finishSearch")
+    await p.eval("document.querySelector('.next').click(); window.finishSearch()")
+    await p.waitFor("document.querySelectorAll('.item').length !== 50")
+    assert.deepEqual(await p.eval("[location.search, ...Array.from(document.querySelectorAll('.item > a'), a => a.pathname)]"), ['?q=Lakeside', '/a/' + id])
+    assert.ok(await p.eval("document.querySelector('.next').hidden && !document.querySelector('.next').disabled"))
+  } finally { await p.close() }
+})
+
+await test('page load: a failed chat refresh keeps the conversation and draft through retry', async () => {
+  const id = publish('Chat refresh')
+  const data = { host: 'desk', owner: 'owner@test', title: 'Draft', agent: 'requested', msgs: [{ by: 'owner@test', text: 'Keep me', time: new Date().toISOString() }] }
+  const res = await http('PUT', '/api/a/' + id + '/d/_chats/retrytest', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+  assert.equal(res.status, 200)
+  const p = await browser.open(url + '/a/' + id)
+  try {
+    const toggle = "[...document.querySelectorAll('.tools button')].find(b => b.textContent.trim().startsWith('Chat'))"
+    await p.waitFor(toggle)
+    await p.eval(toggle + '.click()')
+    await p.waitFor("document.querySelector('.chat-text')?.textContent === 'Keep me'")
+    await p.eval("document.querySelector('.agent-composer').value = 'Unsent text'")
+    await p.eval(toggle + '.click()')
+    await p.eval(`(() => {
+      const original = window.fetch
+      window.fetch = (path, init) => {
+        if (path !== '/api/machines') return original(path, init)
+        window.fetch = original
+        return Promise.reject(Error('offline'))
+      }
+    })()`)
+    await p.eval(toggle + '.click()')
+    await p.waitFor("!!document.querySelector('.rail [role=alert]')")
+    const contents = "[document.querySelector('.chat-text').textContent, document.querySelector('.agent-composer').value]"
+    assert.deepEqual(await p.eval(contents), ['Keep me', 'Unsent text'])
+    await p.eval("document.querySelector('.rail [role=alert] button').click()")
+    await p.waitFor("!document.querySelector('.rail [role=alert]')")
+    assert.deepEqual(await p.eval(contents), ['Keep me', 'Unsent text'])
+  } finally { await p.close() }
 })
 
 await test('save: a page, an artboard and a whole canvas become PNG and PDF files; a page cannot hand the viewer a file of its choosing', async () => {
@@ -1235,7 +1427,7 @@ await test('save: a page, an artboard and a whole canvas become PNG and PDF file
   const index = JSON.parse(canvi(['get', canvas, 'project/canvas.json'])), first = index.boards[index.order[0]]
   const c = await browser.open(`${url}/a/${canvas}`)
   await c.waitForFrame(`document.querySelectorAll('.board').length === ${index.order.length}`)
-  await c.frame(`(() => { document.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 })); dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })()`)
+  await c.frame(`(() => { ${boardByTitle(first.title)}.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 })); dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) })()`)
   await pick(c, 'PNG')
   assert.deepEqual(size((await next()).bytes), [first.w * 2, first.h * 2])
   await c.frame(`document.getElementById('view').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`) // click the empty canvas: nothing selected
@@ -1251,7 +1443,7 @@ await test('two fingers move and scale a canvas and a whiteboard, and drag nothi
     const p = await browser.open(`${url}/a/${id}`)
     await p.resize(390, 800)
     await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
-    await p.waitForFrame(`document.readyState === 'complete'`)
+    await p.waitForFrame(`document.readyState === 'complete' && innerWidth === 390`)
     return p
   }
   const spread = async p => { // two fingers land 60 apart over the page and move to 240 apart
@@ -1263,7 +1455,7 @@ await test('two fingers move and scale a canvas and a whiteboard, and drag nothi
   const scale = p => p.frame(`new DOMMatrix(document.getElementById('world').style.transform).a`)
   const head = () => canvi(['log', canvas]).split('\n')[0]
   const before = head(), c = await phone(canvas)
-  await c.waitForFrame(`document.querySelectorAll('.board').length > 2`)
+  await c.waitForFrame(`document.querySelectorAll('.board').length > 2 && /^Saved/.test(document.getElementById('status').textContent)`)
   const z0 = await scale(c)
   await spread(c)
   await c.until('the canvas to grow', async () => (await scale(c)) > z0 * 2.5)

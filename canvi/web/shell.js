@@ -48,7 +48,7 @@ let shut = phone() || keep('side') === '0'
 matchMedia('(max-width: 720px)').addEventListener('change', e => e.matches && ((shut = true), paint()))
 function paint() {
   const pic = keep('pic') ?? 'clouds', url = pic === 'own' ? keep('own') : PICS[pic], [x, y, z] = spot(pic)
-  if (natural.getAttribute('src') !== (url || '')) natural.src = url || ''
+  if (moving && url && natural.getAttribute('src') !== url) natural.src = url
   document.documentElement.style.setProperty('--pic', url ? `url("${url}")` : 'none')
   document.documentElement.style.setProperty('--at', `${x}% ${y}%`)
   document.documentElement.style.setProperty('--zoom', z)
@@ -89,7 +89,13 @@ function backdrop(open) {
       $('div', { className: 'tiles' }, tile('none', 'None'), tile('clouds', 'Clouds', PICS.clouds), tile('fresco', 'Fresco', PICS.fresco), own && tile('own', 'Your picture', own),
         $('button', { className: 'tile', title: 'Use a picture of your own', textContent: 'Add', onclick: () => file.click() }), file),
       $('label', { className: 'check' }, $('input', { type: 'checkbox', checked: (keep('tone') || 'gray') === 'gray', onchange: e => (keep('tone', e.target.checked ? 'gray' : 'color'), paint()) }), 'Black and white'),
-      $('button', { className: 'move', textContent: 'Move the picture', onclick: () => ((moving = true), (el.open = false), phone() && (shut = true), document.querySelector('.cover') ? paint() : go('/')) })))
+      $('button', { className: 'move', textContent: 'Move the picture', onclick: () => {
+        moving = true
+        el.open = false
+        if (phone()) shut = true
+        paint()
+        if (!document.querySelector('.cover')) go('/')
+      } })))
   return el
 }
 
@@ -134,10 +140,27 @@ function cover() {
 // The sidebar: make something, pick a kind, a folder or the archive, jump to what changed last.
 // It asks for the counts and the eight newest, never for the whole list.
 let shelf = { types: [], folders: [] }
-async function drawSide(current) {
-  const s = await api('GET', '/a?limit=8'), q = new URLSearchParams(current ? '' : location.search), at = k => q.get(k) || ''
+let sideTurn = 0
+async function drawSide(current, s) {
+  const turn = ++sideTurn
+  try {
+    s ??= await api('GET', '/a?gallery=1&limit=0')
+  } catch {
+    if (turn !== sideTurn) return
+    const warning = $('div', { role: 'alert' }, 'Could not load the sidebar. ',
+      $('button', { className: 'retry', textContent: 'Try again', onclick: () => drawSide(current) }))
+    if (!side.querySelector('.me')) fill(side, toggle(), $('a', { href: '/', onclick: nav, textContent: 'All items' }))
+    side.querySelector('[role=alert]')?.remove()
+    side.prepend(warning)
+    return
+  }
+  if (turn !== sideTurn) return
+  const q = new URLSearchParams(current ? '' : location.search), at = k => q.get(k) || ''
   const types = Object.keys(s.kinds).filter(k => k !== 'page').sort().map(id => ({ id, title: id[0].toUpperCase() + id.slice(1) }))
   shelf = { types, folders: Object.keys(s.folders).sort((x, y) => x.localeCompare(y)) }
+  // The frame may be ready first. Update only the folder choices so a
+  // delayed sidebar cannot interrupt a name the user is typing.
+  if (current) main.querySelector('.top .filing')?.refresh()
   const name = $('input', { placeholder: 'Name', onkeydown: e => e.key === 'Enter' && name.nextSibling.querySelector('button')?.click() })
   const link = (href, on, text, count) => $('a', { href, className: on ? 'on' : '', onclick: nav }, $('span', { textContent: text }), count != null && $('span', { className: 'dim', textContent: count }))
   fill(side,
@@ -150,8 +173,8 @@ async function drawSide(current) {
       shelf.folders.length > 0 && $('div', { className: 'label', textContent: 'Folders' }),
       $('nav', { className: 'menu' }, shelf.folders.map(f => link('/?folder=' + encodeURIComponent(f), at('folder') === f, f, s.folders[f])),
         (s.archived > 0 || at('archived')) && link('/?archived=1', !!at('archived'), 'Archive', s.archived)),
-      s.items.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
-      $('nav', { className: 'menu' }, s.items.map(a => link('/a/' + a.id, a.id === current, a.title)))),
+      s.recent.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
+      $('nav', { className: 'menu' }, s.recent.map(a => link('/a/' + a.id, a.id === current, a.title)))),
     backdrop(),
     $('button', { className: 'backup-link', textContent: 'Backup', title: 'Back up the canvas across your tailnet', onclick: backups }),
     $('div', { className: 'me dim hush', textContent: me.login, title: 'Signed in through Tailscale' }))
@@ -161,11 +184,15 @@ const DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor
 function filing(a, done, label) {
   const put = async body => done(await api('PATCH', '/a/' + a.id, body))
   const name = $('input', { placeholder: 'New folder', 'aria-label': 'New folder', onkeydown: e => e.key === 'Enter' && name.value.trim() && put({ folder: name.value.trim() }) })
-  return $('details', { className: 'pop filing' }, $('summary', { title: 'Move or archive', ...(label ? { textContent: label } : { innerHTML: DOTS }) }),
-    $('div', { className: 'sheet' }, name, $('div', { className: 'menu' },
-      shelf.folders.filter(f => f !== a.folder).map(f => $('button', { textContent: f, onclick: () => put({ folder: f }) })),
-      a.folder && $('button', { textContent: 'Out of the folder', onclick: () => put({ folder: '' }) }),
-      $('button', { textContent: a.archived ? 'Bring back' : 'Archive', onclick: () => put({ archived: !a.archived }) }))))
+  const menu = $('div', { className: 'menu' })
+  const el = $('details', { className: 'pop filing' }, $('summary', { title: 'Move or archive', ...(label ? { textContent: label } : { innerHTML: DOTS }) }),
+    $('div', { className: 'sheet' }, name, menu))
+  el.refresh = () => fill(menu,
+    shelf.folders.filter(f => f !== a.folder).map(f => $('button', { textContent: f, onclick: () => put({ folder: f }) })),
+    a.folder && $('button', { textContent: 'Out of the folder', onclick: () => put({ folder: '' }) }),
+    $('button', { textContent: a.archived ? 'Bring back' : 'Archive', onclick: () => put({ archived: !a.archived }) }))
+  el.refresh()
+  return el
 }
 // What a person starts by hand: each type opens in its own editor, empty.
 const FOR = { doc: 'Writing', sheet: 'Tables', slides: 'A deck', whiteboard: 'Sketching', design: 'Screens' }
@@ -179,19 +206,29 @@ function go(path) {
   history.pushState(null, '', path)
   route()
 }
+let navigation = 0
 async function route() {
+  const turn = ++navigation
   stop()
   clearInterval(guardTimer)
   stop = () => {}
-  me ??= await api('GET', '/me')
-  if (phone()) (shut = true), paint() // on a phone the sidebar lies over the page, so every move closes it
-  const m = location.pathname.match(/^\/a\/([^/]+)/)
+  sideTurn++
+  if (stale) return location.reload()
+  if (phone()) (shut = true), paint()
+  const id = location.pathname.match(/^\/a\/([^/]+)/)?.[1]
   try {
-    await drawSide(m?.[1])
+    if (!id) return await gallery()
+    const first = await api('GET', '/a/' + id + '/view?open=1')
+    if (turn !== navigation) return
     if (stale) return location.reload()
-    await (m ? viewer(m[1]) : gallery())
+    me = { login: first.login }
+    drawSide(id)
+    await viewer(id, first)
   } catch (e) {
-    fill(main, $('main', { className: 'list' }, $('header', {}, toggle()), $('p', { className: 'empty', textContent: e.status === 404 ? 'Nothing here, or it is not shared with you.' : e.message })))
+    if (turn !== navigation) return
+    stop()
+    fill(main, $('main', { className: 'list' }, $('header', {}, toggle()), $('p', { className: 'empty', textContent: e.status === 404 ? 'Nothing here, or it is not shared with you.' : e.message }),
+      $('a', { href: '/', onclick: nav, textContent: 'All items' })))
   }
 }
 addEventListener('popstate', route)
@@ -208,12 +245,14 @@ function gallery() {
   const page = $('main', { className: 'list' }), items = $('div', { className: 'items' }), live = new Map(), line = [], shown = new Set()
   const h1 = $('h1'), count = $('span', { className: 'dim grow' }), empty = $('p', { className: 'empty' })
   const more = $('button', { className: 'next', onclick: () => load() }), make = $('button', { onclick: () => create(type) })
-  let q = new URLSearchParams(location.search), total = 0, turn = 0, type, timer
+  let q = new URLSearchParams(location.search), total = 0, turn = 0, type, timer, request
   const find = $('input', { className: 'find', type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: q.get('q') || '', oninput: () => {
     clearTimeout(timer)
+    turn++
+    request?.abort()
+    more.disabled = true
     timer = setTimeout(() => {
       history.replaceState(null, '', find.value.trim() ? '/?q=' + encodeURIComponent(find.value.trim()) : '/')
-      drawSide()
       load(true)
     }, 200)
   } })
@@ -222,39 +261,82 @@ function gallery() {
   let starting = 0
   const next = () => { while (starting < 4 && line.length) line.shift()() }
   const eye = new IntersectionObserver(es => es.forEach(e => e.target.show(e.isIntersecting)), { root: page, rootMargin: '300px' })
-  const preview = a => {
+  const preview = (a, first) => {
     const thumb = $('div', { className: 'thumb' })
     thumb.show = on => {
-      if (!on) return live.get(thumb)?.(), live.delete(thumb), thumb.replaceChildren()
-      if (live.has(thumb)) return
-      let view = {}, begun = false
-      const end = () => begun && ((begun = false), starting--, next())
-      const frame = $('iframe', { sandbox: 'allow-scripts', tabIndex: -1, 'aria-hidden': 'true', onload: () => frame.src && (frame.classList.add('in'), end()) })
-      const unserve = serve(frame, reads(a.id, () => view, () => 'view'))
-      live.set(thumb, () => (unserve(), end())) // one taken off the list while starting gives its place up
-      thumb.append(frame)
-      line.push(() => {
-        if (!frame.isConnected) return
-        begun = true
+      if (!on) {
+        first = null
+        live.get(thumb)?.()
+        live.delete(thumb)
+        thumb.replaceChildren()
+        return
+      }
+      if (!thumb.isConnected || live.has(thumb)) return
+      // A queued preview needs neither a browsing context nor a message listener.
+      // Discard late responses if the card left the viewport and came back.
+      let timeout, unserve
+      const end = () => {
+        if (!timeout) return
+        clearTimeout(timeout)
+        timeout = null
+        starting--
+        next()
+      }
+      const controller = new AbortController()
+      const cancel = () => { controller.abort(); unserve?.(); end() }
+      live.set(thumb, cancel)
+      const current = () => thumb.isConnected && live.get(thumb) === cancel
+      line.push(async () => {
+        if (!current()) return
         starting++
-        setTimeout(end, 4000) // a page that is slow to load does not hold the others up
-        api('GET', `/a/${a.id}/view`).then(v => ((view = v), (frame.src = v.src + '?preview'))).catch(end)
+        timeout = setTimeout(end, 4000)
+        try {
+          const pin = first?.v
+          const view = first || await api('GET', `/a/${a.id}/view`, null, controller.signal)
+          first = null
+          if (!current()) return end()
+          const frame = $('iframe', { src: view.src + '?preview', sandbox: 'allow-scripts', tabIndex: -1,
+            'aria-hidden': 'true', onload: () => { frame.classList.add('in'); end() } })
+          unserve = serve(frame, reads(a.id, () => view, () => 'view', pin))
+          thumb.append(frame)
+        } catch {
+          if (current()) thumb.textContent = 'Preview unavailable'
+          end()
+        }
       })
       next()
     }
-    eye.observe(thumb)
+    if (a.head > 0) eye.observe(thumb)
     return thumb
   }
-  stop = () => (clearTimeout(timer), eye.disconnect(), (line.length = 0), live.forEach(f => f()))
+  function clearPreviews() {
+    eye.disconnect()
+    line.length = 0
+    live.forEach(cancel => cancel())
+    live.clear()
+  }
+  stop = () => { turn++; clearTimeout(timer); request?.abort(); clearPreviews() }
   const fits = a => (q.get('archived') ? !!a.archived : !a.archived || !!q.get('q')) && (!q.has('folder') || a.folder === q.get('folder'))
   const item = a => {
     // Once filed elsewhere, an item stays only if it still belongs in what is shown.
-    const filed = b => (fits(b) ? el.replaceWith(item(b)) : (el.remove(), shown.delete(a.id), total--), tally(), drawSide())
+    const thumb = preview(a, a.preview)
+    const access = a.owner !== me.login ? 'from ' + a.owner.split('@')[0] :
+      a.access === 'tailnet' ? 'shared with the tailnet' :
+      a.shared || Object.keys(a.grants || {}).length ? 'shared individually' : 'private'
+    const filed = b => {
+      if (!el.isConnected) return
+      eye.unobserve(thumb)
+      thumb.show(false)
+      if (fits(b)) el.replaceWith(item(b))
+      else { el.remove(); shown.delete(a.id); total-- }
+      tally()
+      drawSide()
+    }
     const el = $('div', { className: 'item' },
-      $('a', { href: '/a/' + a.id, onclick: nav }, preview(a), $('b', { textContent: a.title })),
+      $('a', { href: '/a/' + a.id, onclick: nav }, thumb, $('b', { textContent: a.title })),
       $('div', { className: 'row' },
-        $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0], !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
-        a.role === 'owner' && filing(a, filed)),
+        $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), access, !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
+        a.owner === me.login && filing(a, filed)),
       a.found && $('span', { className: 'found', textContent: a.found }))
     return el
   }
@@ -268,12 +350,34 @@ function gallery() {
     Object.assign(empty, { hidden: total > 0, textContent: q.get('q') ? 'Nothing found.' : q.get('archived') ? 'Nothing is archived.' : q.has('folder') ? 'Nothing in this folder.' : type ? 'Nothing of this kind yet.' : 'Nothing here yet. Start something with New, or have an agent publish: canvi publish page.html' })
   }
   async function load(anew) {
-    const mine = anew ? ++turn : turn, ask = new URLSearchParams(anew ? location.search : q)
+    more.disabled = true
+    const mine = ++turn, ask = new URLSearchParams(anew ? location.search : q)
+    request?.abort()
+    request = new AbortController()
+    ask.set('gallery', 1)
+    if (anew) ask.set('previews', 1)
+    else ask.delete('previews')
     ask.set('limit', 50)
     ask.set('offset', anew ? 0 : items.children.length)
-    const r = await api('GET', '/a?' + ask)
-    if (mine !== turn) return // something else has been searched for since
-    if (anew) (q = new URLSearchParams(location.search)), shown.clear(), items.replaceChildren()
+    let r
+    try {
+      r = await api('GET', '/a?' + ask, null, request.signal)
+    } catch (error) {
+      if (mine !== turn) return
+      throw error
+    } finally {
+      if (mine === turn) more.disabled = false
+    }
+    if (mine !== turn) return
+    if (stale) return location.reload()
+    if (anew) {
+      clearPreviews()
+      me = { login: r.login }
+      drawSide(null, r)
+      q = new URLSearchParams(location.search)
+      shown.clear()
+      items.replaceChildren()
+    }
     total = r.total
     items.append(...r.items.filter(a => !shown.has(a.id) && shown.add(a.id)).map(item)) // a list that moved between two askings may repeat one
     tally()
@@ -326,10 +430,11 @@ function backups() {
 
 // ---- viewer
 
-async function viewer(id) {
-  let a = await api('GET', '/a/' + id)
+async function viewer(id, first) {
+  let a = first.artifact
   let view, versions = [], threads = [], seen = 0, live = false, railOpen = false, railMode = 'comments', anchor = '', here = [], link = '', saving
-  let machines = [], chats = [], chatSession = null, chatUnread = 0
+  let machines, chats = [], chatSession, chatUnread = 0, chatTurn = 0, chatFailed = false
+  let historyFailed = false, commentsFailed = false
   const own = new Set() // versions this page wrote without asking for a reload
   const canEdit = () => a.role === 'edit' || a.role === 'owner'
   const frame = $('iframe', { className: 'frame', sandbox: 'allow-scripts allow-forms allow-modals allow-downloads', allow: 'fullscreen', title: a.title, onload: () => frame.src && fresh === id && (frame.blur(), frame.focus()) }) // once its page is in it, not while it is still blank
@@ -337,22 +442,43 @@ async function viewer(id) {
   const title = $('input', { className: 'title', 'aria-label': 'Title', onchange: async () => {
     if (title.value.trim()) await api('PATCH', '/a/' + id, { title: title.value.trim() })
     title.blur()
-    drawSide(id)
+    if (frame.isConnected) drawSide(id)
   } })
   const tools = $('span', { className: 'tools' }), note = $('span'), rail = $('aside', { className: 'rail' })
   const more = $('button', { className: 'quiet icon more', title: 'Menu', onclick: () => more.parentNode.classList.toggle('open'), innerHTML: DOTS })
-  fill(main, $('header', { className: 'top' }, toggle(), title, tools, more, note), $('div', { className: 'stage' }, frame, rail))
+  const draft = $('p', { className: 'empty', role: 'status', hidden: true, textContent: 'No published version yet.' })
+  fill(main, $('header', { className: 'top' }, toggle(), title, tools, more, note), $('div', { className: 'stage' }, draft, frame, rail))
 
-  const load = async v => {
-    view = await api('GET', `/a/${id}/view` + (v ? '?v=' + v : ''))
+  // These lists can fail after the frame is already interactive. Keep the
+  // page and any unsaved input in place while the user retries each list.
+  const loadVersions = async () => {
+    try {
+      versions = await api('GET', `/a/${id}/v`)
+      historyFailed = false
+    } catch {
+      historyFailed = true
+    }
+  }
+  const load = async (v, first) => {
+    view = first ?? await api('GET', `/a/${id}/view` + (v ? '?v=' + v : ''))
     seen = view.v
     live = false
-    frame.src = view.src
-    versions = await api('GET', `/a/${id}/v`)
+    draft.hidden = view.v > 0
+    frame.hidden = !draft.hidden
+    if (view.v) frame.src = view.src
+    await loadVersions()
     drawBar()
   }
   const loadThreads = async () => {
-    threads = (await api('GET', `/a/${id}/d/_comments/`)).filter(x => Array.isArray(x.data?.msgs)).sort((x, y) => x.data.resolved - y.data.resolved || (x.time < y.time ? 1 : -1))
+    let rows
+    try {
+      rows = await api('GET', `/a/${id}/d/_comments/`)
+      commentsFailed = false
+    } catch {
+      commentsFailed = true
+      return drawBar()
+    }
+    threads = rows.filter(x => Array.isArray(x.data?.msgs)).sort((x, y) => x.data.resolved - y.data.resolved || (x.time < y.time ? 1 : -1))
     drawBar()
     drawRail()
   }
@@ -392,18 +518,19 @@ async function viewer(id) {
     if (ev.type === 'here') return (here = ev.data.filter(l => l !== me.login)), drawBar()
     if (ev.type === 'doc' && ev.data.path.startsWith('_comments/')) return loadThreads()
     if (ev.type === 'doc' && ev.data.path.startsWith('_chats/')) {
-      if (!(railOpen && railMode === 'chat')) { chatUnread++; drawBar() }
-      return loadChat(false)
+      if (!(railOpen && railMode === 'chat')) { chatUnread++; return drawBar() }
+      return loadChat()
     }
     if (ev.type === 'doc') return post({ canvi: 'event', event: ev })
     const was = a.title
     a = await api('GET', '/a/' + id)
+    if (!frame.isConnected) return
     if (a.title !== was) drawSide(id) // renamed, from here or by its own page
     if (ev.type !== 'version') return drawBar()
-    versions = await api('GET', `/a/${id}/v`)
-    drawBar()
-    if (view.v !== view.head) return // looking at an old version: leave it alone
+    await loadVersions()
+    if (view.v !== view.head) return drawBar()
     view.head = view.v = a.head
+    drawBar()
     if (live) post({ canvi: 'event', event: ev })
     else if (!own.has(a.head)) load()
   }
@@ -413,13 +540,14 @@ async function viewer(id) {
   }
 
   function drawBar() {
-    if (!view) return // an event can arrive before the first load has finished
-    const old = view.v !== a.head
+    if (!view || !frame.isConnected) return
+    const old = view.v !== view.head
     document.title = a.title + ' · Canvi'
     const last = versions[0]?.actor?.host
     if (document.activeElement !== title) Object.assign(title, { value: a.title, size: Math.max(4, a.title.length), readOnly: !canEdit() })
     fill(tools,
-      $('select', { title: 'Versions', onchange: e => load(+e.target.value === a.head ? 0 : +e.target.value) },
+      historyFailed ? $('button', { textContent: 'Retry history', onclick: async () => { await loadVersions(); drawBar() } }) :
+      view.v > 0 && $('select', { title: 'Versions', onchange: e => load(+e.target.value === a.head ? 0 : +e.target.value) },
         versions.map(v => $('option', { value: v.n, selected: v.n === view.v, textContent: `v${v.n} · ${ago(v.time)} · ${v.actor?.host || String(v.by).split('@')[0]}${v.msg ? ' · ' + v.msg : ''}` }))),
       old && canEdit() && $('button', { textContent: 'Restore this version', onclick: async () => {
         await api('POST', `/a/${id}/v?base=${a.head}&from=${view.v}&msg=${encodeURIComponent('Restored v' + view.v)}`)
@@ -428,15 +556,16 @@ async function viewer(id) {
       $('span', { className: 'grow' }),
       here.map(l => $('span', { className: 'who', title: l + ' is here', textContent: l[0].toUpperCase() })),
       last && $('span', { className: 'dim', textContent: 'last published from ' + last }),
-      $('details', { className: 'pop' }, $('summary', { textContent: saving ? 'Saving…' : 'Save' }),
+      view.v > 0 && $('details', { className: 'pop' }, $('summary', { textContent: saving ? 'Saving…' : 'Save' }),
         $('div', { className: 'sheet menu' }, ['PNG', 'PDF', 'Print'].map(k => $('button', { textContent: k, disabled: !!saving, onclick: () => saveAs(k.toLowerCase()) })),
           !a.type && $('a', { href: `/api/a/${id}/f/index.html?v=${view.v}`, download: fileName() + '.html', textContent: 'HTML' }))),
       a.role === 'owner' && filing(a, b => ((a = b), drawBar(), drawSide(id)), a.archived ? 'Archived' : a.folder || 'Move'),
-      $('details', { className: 'pop transport' }, $('summary', { textContent: 'Export' }),
+      view.v > 0 && $('details', { className: 'pop transport' }, $('summary', { textContent: 'Export' }),
         $('div', { className: 'sheet menu' },
           $('button', { textContent: 'Tailnet backup', onclick: backups }),
           (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }))),
         $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
+      commentsFailed && $('button', { textContent: 'Retry comments', onclick: loadThreads }),
       $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
     // A page cannot open links itself. The viewer sees where one leads, then decides.
@@ -524,11 +653,22 @@ async function viewer(id) {
 
   // ---- machine chat: persistent owner-private sessions on the artifact
   const closeRail = () => { railOpen = false; drawBar(); drawRail() }
-  async function loadChat(pickLatest = false) {
+  async function loadChat() {
     if (!canEdit()) return
-    ;[machines, chats] = await Promise.all([api('GET', '/machines'), api('GET', `/a/${id}/chat/`).catch(e => (e.status === 403 ? [] : Promise.reject(e)))])
+    const mine = ++chatTurn
+    try {
+      const results = await Promise.all([api('GET', '/machines'), api('GET', `/a/${id}/chat/`).catch(e => (e.status === 403 ? [] : Promise.reject(e)))])
+      if (mine !== chatTurn) return
+      ;[machines, chats] = results
+      chatFailed = false
+    } catch {
+      if (mine !== chatTurn) return
+      chatFailed = true
+      return drawRail()
+    }
     chats.sort((a, b) => b.time.localeCompare(a.time))
-    if (pickLatest && (!chatSession || !chats.some(t => t.id === chatSession))) chatSession = chats[0]?.id || null
+    // Only the first open selects the most recent chat. null means New chat.
+    if (chatSession === undefined) chatSession = chats[0]?.id || null
     drawBar(); drawRail()
   }
   function drawRail() {
@@ -536,6 +676,10 @@ async function viewer(id) {
     rail.classList.toggle('chat', railMode === 'chat')
     if (!railOpen) return
     if (railMode === 'comments') return drawCommentsRail()
+    if (!machines) return fill(rail,
+      $('p', { role: chatFailed ? 'alert' : 'status', textContent: chatFailed ? 'Could not load chat.' : 'Loading chat…' }),
+      chatFailed && $('button', { textContent: 'Try again', onclick: loadChat }),
+      $('button', { textContent: 'Close chat', onclick: closeRail }))
     const had = rail.querySelector('.agent-composer')?.value || ''
     const current = chats.find(t => t.id === chatSession)
     const box = $('textarea', { className: 'agent-composer', placeholder: current ? 'Ask this machine…' : 'What should your agent do?', rows: 3, disabled: !current && !machines.length })
@@ -566,6 +710,8 @@ async function viewer(id) {
     const state = { requested: `Waiting for ${session?.host || 'the machine'}`, delivered: `Connected to ${session?.host}`, failed: 'Delivery failed' }[session?.agent]
     fill(rail,
       $('div', { className: 'rail-head' }, $('div', {}, $('b', { textContent: 'Agent chat' }), $('span', { className: 'dim', textContent: current ? (session.thread ? 'Dedicated session · ready for another prompt' : 'Starting a dedicated T3 session') : 'A new session on one of your machines' })), $('button', { className: 'quiet icon', title: 'Close chat', textContent: '×', onclick: closeRail })),
+      chatFailed && $('div', { role: 'alert' }, 'Could not refresh chat. ',
+        $('button', { textContent: 'Try again', onclick: loadChat })),
       $('div', { className: 'chat-switch' },
         $('select', { 'aria-label': 'Chat session', onchange: e => { chatSession = e.target.value || null; drawRail() } },
           $('option', { value: '', textContent: 'New chat…', selected: !current }),
@@ -635,7 +781,5 @@ async function viewer(id) {
     dlg.showModal()
   }
 
-  await load()
-  await loadThreads()
-  canEdit() && await loadChat(true)
+  await Promise.all([load(0, first), loadThreads()])
 }
