@@ -58,6 +58,8 @@ html, body, #app { height: 100%; }
 .found { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 /* Where a thing is kept: three dots under an item, a word in the viewer's bar. */
 .filing .sheet { left: auto; width: 220px; }
+.item .preview-link { flex: none; color: var(--muted); font-size: 13px; line-height: 24px; }
+.item .preview-link:hover, .item .preview-link:focus-visible { color: var(--text); text-decoration: underline; }
 .item .filing summary { height: 24px; padding: 0 5px; }
 .list .find { flex: 0 1 260px; min-width: 110px; align-self: center; }
 .list .next { display: block; margin: 36px auto 0; }

@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,14 +107,15 @@ type Event struct {
 }
 
 type Store struct {
-	dir   string
-	mu    sync.RWMutex
-	key   []byte
-	evs   []Event
-	log   *os.File
-	subs  map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
-	text  map[string][2]string  // what a search reads of each artifact, until it changes
-	subMu sync.Mutex
+	dir     string
+	mu      sync.RWMutex
+	catalog metadataCatalog
+	key     []byte
+	evs     []Event
+	log     *os.File
+	subs    map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
+	text    map[string][2]string  // what a search reads of each artifact, until it changes
+	subMu   sync.Mutex
 }
 
 func Open(dir string) (*Store, error) {
@@ -237,18 +237,6 @@ func (s *Store) Meta(id string) (*Meta, error) {
 	return &m, readJSON(filepath.Join(s.adir(id), "meta.json"), &m)
 }
 
-func (s *Store) List() []*Meta {
-	var out []*Meta
-	ents, _ := os.ReadDir(filepath.Join(s.dir, "a"))
-	for _, e := range ents {
-		if m, err := s.Meta(e.Name()); err == nil {
-			out = append(out, m)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
-	return out
-}
-
 func (s *Store) Create(m *Meta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -266,6 +254,7 @@ func (s *Store) saveMeta(m *Meta, ev, by string) error {
 	if err := writeJSON(filepath.Join(s.adir(m.ID), "meta.json"), m); err != nil {
 		return err
 	}
+	s.catalog.saved(m)
 	s.emit(Event{A: m.ID, Type: ev, By: by, Data: map[string]any{"head": m.Head, "title": m.Title}})
 	return nil
 }
@@ -289,8 +278,13 @@ func (s *Store) Delete(id, by string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.RemoveAll(s.adir(id)); err != nil {
+		s.catalog = metadataCatalog{}
+		return err
+	}
+	s.catalog.removed(id)
 	s.emit(Event{A: id, Type: "delete", By: by, Was: m})
-	return os.RemoveAll(s.adir(id))
+	return nil
 }
 
 func (s *Store) Version(id string, n int) (*Version, error) {

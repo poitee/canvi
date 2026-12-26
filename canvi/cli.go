@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ const usage = `canvi: publish pages to the tailnet canvas, and work with them
           [--file dest=src]... [--copy dest=ID[@N]:path]... [--rm path]... [--replace] [--force]
   edit <id> <path> --old TEXT --new TEXT [--all]     change text in one file
   new <type> --title T [--folder F]                 create from a type (see: canvi ls --types)
+  preview <id> [--v N] [--t3]                      print a read-only link, optionally open in T3 Code
   get <id> [path] [--v N] [--dir DIR]               show, print one file, or pull all files
   ls [--q WORDS] [--folder F] [--archived] [--types]   list, or find by name and by what a page says
   mv <id> <folder>      archive <id> [--undo]       file in a folder ("" for none), or put away
@@ -126,7 +128,11 @@ func (c *client) do(method, path string, body io.Reader, out any, hdr ...string)
 	}
 	if res.StatusCode >= 400 {
 		e := &apiErr{code: res.StatusCode, body: map[string]any{"error": strings.TrimSpace(string(b))}}
-		json.Unmarshal(b, &e.body)
+		if len(b) == 0 {
+			e.body["error"] = http.StatusText(res.StatusCode)
+		} else {
+			json.Unmarshal(b, &e.body)
+		}
 		return e
 	}
 	switch o := out.(type) {
@@ -141,7 +147,7 @@ func (c *client) do(method, path string, body io.Reader, out any, hdr ...string)
 
 // parse splits arguments into positionals and --flags. Flags may repeat.
 func parse(args []string) ([]string, map[string][]string) {
-	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true, "archived": true, "undo": true}
+	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true, "archived": true, "undo": true, "t3": true}
 	var pos []string
 	fl := map[string][]string{}
 	for i := 0; i < len(args); i++ {
@@ -221,11 +227,38 @@ func main() {
 		var out struct {
 			Artifact     view
 			Instructions string
+			Preview      string
 		}
 		body, _ := json.Marshal(map[string]string{"title": first(fl, "title"), "type": arg(0), "folder": first(fl, "folder")})
 		must(0, c.do("POST", "/api/a", bytes.NewReader(body), &out))
 		c.seen(out.Artifact.ID, out.Artifact.Head)
-		fmt.Printf("id: %s\nversion: %d\nurl: %s\n\n%s", out.Artifact.ID, out.Artifact.Head, out.Artifact.URL, out.Instructions)
+		printPublished(out.Artifact.ID, out.Artifact.Head, out.Artifact.URL, out.Preview)
+		fmt.Printf("\n%s", out.Instructions)
+	case "preview":
+		if len(pos) != 1 || !segRe.MatchString(pos[0]) || len(fl["t3"]) > 1 || first(fl, "t3") != "" || len(fl["v"]) > 1 || (fl["v"] != nil && first(fl, "v") == "") {
+			die("usage: canvi preview ID [--v N] [--t3]")
+		}
+		for k := range fl {
+			if k != "t3" && k != "v" {
+				die("unknown preview option --%s", k)
+			}
+		}
+		c := newClient()
+		path := "/p/" + url.PathEscape(pos[0])
+		if v := first(fl, "v"); v != "" {
+			path += "?v=" + url.QueryEscape(v)
+		}
+		must(0, c.do("HEAD", path, nil, nil))
+		fmt.Println(c.url + path)
+		if fl["t3"] != nil {
+			bin := t3bin()
+			if bin == "" {
+				die("t3 command not found. Open the link above in a browser tab")
+			}
+			open := exec.Command(bin, "browser", "open", c.url+path)
+			open.Stderr = os.Stderr
+			must(0, open.Run())
+		}
 	case "get":
 		newClient().get(arg(0), pos[1:], fl)
 	case "ls":
@@ -436,8 +469,10 @@ func (c *client) commit(id string, files map[string][]byte, q url.Values, fl map
 	var out struct {
 		Version Version
 		URL     string
+		Preview string
 	}
 	for i, put := range batches {
+		out.Preview = ""
 		if i > 0 {
 			q = url.Values{"msg": q["msg"]}
 		}
@@ -452,7 +487,14 @@ func (c *client) commit(id string, files map[string][]byte, q url.Values, fl map
 		must(0, err)
 		c.seen(id, out.Version.N)
 	}
-	fmt.Printf("id: %s\nversion: %d\nurl: %s\n", id, out.Version.N, out.URL)
+	printPublished(id, out.Version.N, out.URL, out.Preview)
+}
+
+func printPublished(id string, version int, url, preview string) {
+	fmt.Printf("id: %s\nversion: %d\nurl: %s\n", id, version, url)
+	if preview != "" {
+		fmt.Printf("preview: %s\n", preview)
+	}
 }
 
 func (c *client) edit(id, path string, fl map[string][]string) {
@@ -474,26 +516,57 @@ func (c *client) edit(id, path string, fl map[string][]string) {
 
 func (c *client) get(id string, rest []string, fl map[string][]string) {
 	var a view
-	must(0, c.do("GET", "/api/a/"+id, nil, &a))
-	v := first(fl, "v")
-	if v == "" {
-		v = strconv.Itoa(a.Head)
-		c.seen(id, a.Head)
+	var pin int
+	endpoint := "/api/a/" + id
+	if values := fl["v"]; values != nil {
+		var err error
+		pin, err = strconv.Atoi(values[0])
+		if len(values) != 1 || err != nil || pin < 1 {
+			die("choose a single positive version")
+		}
+		endpoint += "?v=" + strconv.Itoa(pin)
 	}
+	must(0, c.do("GET", endpoint, nil, &a))
+	if a.ID != id || a.Head < 0 {
+		die("server did not return the requested item. No files were written")
+	}
+	if pin != 0 && a.Head != pin {
+		// Earlier servers pin raw files and views, but always return the
+		// latest manifest. Confirm a single-file pin via the view endpoint.
+		// Never substitute that manifest for a historical directory.
+		if len(rest) == 0 || pin > a.Head {
+			die("server did not return the requested version. No files were written")
+		}
+		var selected struct{ V, Head int }
+		must(0, c.do("GET", "/api/a/"+id+"/view?v="+strconv.Itoa(pin), nil, &selected))
+		if selected.V != pin || selected.Head < pin {
+			die("server could not confirm the requested version. No files were written")
+		}
+		a.Head, a.Files = pin, nil
+	}
+	v := strconv.Itoa(a.Head)
 	fetch := func(p string) []byte {
+		name, valid := safePath(p)
+		if !valid {
+			die("unsafe file name: %q", p)
+		}
 		var b []byte
-		must(0, c.do("GET", "/api/a/"+id+"/f/"+p+"?v="+v, nil, &b))
+		must(0, c.do("GET", "/api/a/"+id+"/f/"+name+"?v="+v, nil, &b))
+		if ref, ok := a.Files[name]; ok && (ref.Size != int64(len(b)) || ref.Hash != fmt.Sprintf("%x", sha256.Sum256(b))) {
+			die("file does not match the selected version: %q", name)
+		}
 		return b
 	}
 	switch dir := first(fl, "dir"); {
 	case len(rest) > 0:
-		os.Stdout.Write(fetch(rest[0]))
+		must(os.Stdout.Write(fetch(rest[0])))
 	case dir != "":
 		// The names come from the server. Each must be a plain path inside the
 		// folder, and the folder is opened as a root so that no name, and no
 		// link already lying in it, can lead a write anywhere else.
 		must(0, os.MkdirAll(dir, 0o755))
 		root := must(os.OpenRoot(dir))
+		defer root.Close()
 		for p := range a.Files {
 			name, ok := safePath(p)
 			if !ok {
@@ -509,6 +582,9 @@ func (c *client) get(id string, rest []string, fl map[string][]string) {
 		for p, f := range a.Files {
 			fmt.Printf("file: %s (%d bytes)\n", p, f.Size)
 		}
+	}
+	if pin == 0 {
+		c.seen(id, a.Head)
 	}
 }
 

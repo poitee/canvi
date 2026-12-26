@@ -35,10 +35,10 @@ const until = async (what, fn, ms = 8000) => {
 
 // canvi runs the CLI as one agent session: its own HOME (so its own memory of
 // what it has seen), its own T3 thread id, and optionally another tailnet user.
-function canvi(args, { thread = 'thread-a', user = '', fails = false } = {}) {
+function canvi(args, { thread = 'thread-a', user = '', fails = false, t3 = '/bin/false' } = {}) {
   const home = join(tmp, 'home-' + thread)
   mkdirSync(home, { recursive: true })
-  const r = spawnSync(bin, args, { encoding: 'utf8', env: { ...process.env, HOME: home, CANVI_URL: url, T3CODE_THREAD_ID: thread, CANVI_USER: user } })
+  const r = spawnSync(bin, args, { encoding: 'utf8', env: { ...process.env, HOME: home, CANVI_URL: url, T3CODE_THREAD_ID: thread, CANVI_USER: user, CANVI_T3: t3 } })
   if (!fails) assert.equal(r.status, 0, `canvi ${args.join(' ')}\n${r.stderr}`)
   else assert.notEqual(r.status, 0, `expected failure: canvi ${args.join(' ')}\n${r.stdout}`)
   return r.stdout + r.stderr
@@ -452,11 +452,22 @@ await test('an artifact tells each person only what their role needs, and the an
   assert.equal((await http('GET', `/api/a/${id}`)).headers.get('cache-control'), 'no-store')
   assert.equal((await http('GET', `/api/a/${id}/view`)).headers.get('cache-control'), 'no-store')
   assert.equal((await fetch(url + '/_/')).status, 404) // the shell is served only where its policy is
-  const shell = await fetch(url + '/_/shell.js'), build = shell.headers.get('x-canvi-build')
+  const script = headers => fetch(url + '/_/shell.js', { headers })
+  const shell = await script({ 'Accept-Encoding': 'identity' }), build = shell.headers.get('x-canvi-build')
   assert.equal(shell.status, 200)
   // The shell's files are kept by the browser and asked after each time; every answer names the build, so an old copy can tell.
   assert.ok(build && shell.headers.get('etag') === `"${build}"` && shell.headers.get('cache-control') === 'no-cache')
-  assert.equal((await fetch(url + '/_/shell.js', { headers: { 'If-None-Match': `"${build}"` } })).status, 304)
+  assert.equal((await script({ 'Accept-Encoding': 'identity', 'If-None-Match': `"${build}"` })).status, 304)
+  const encoded = await script({ 'Accept-Encoding': 'gzip' })
+  assert.equal(encoded.headers.get('content-encoding'), 'gzip')
+  assert.equal(await encoded.text(), await shell.text())
+  const validator = encoded.headers.get('etag')
+  assert.ok(validator && validator !== shell.headers.get('etag'))
+  assert.equal((await script({ 'Accept-Encoding': 'gzip', 'If-None-Match': validator })).status, 304)
+  const stale = await script({ 'Accept-Encoding': 'gzip', 'If-Match': '"old"' })
+  assert.equal(stale.status, 412)
+  assert.equal(stale.headers.get('content-encoding'), null)
+  assert.equal(await stale.text(), '')
   assert.equal((await http('GET', '/api/me')).headers.get('x-canvi-build'), build)
   assert.equal((await http('POST', '/api/a', { body: '{"title":' })).status, 400) // half a request makes nothing
   assert.match(canvi(['publish', mkdirSync(join(tmp, 'empty'), { recursive: true }) || join(tmp, 'empty')], { fails: true }), /nothing to publish/)
@@ -1084,11 +1095,15 @@ await test('a link out of a page is offered to the viewer, not followed', async 
 })
 
 await test('the shell: the sidebar filters and creates, items on screen are previewed read-only, the cover is moved, scaled and remembered, a page can wear the same look', async () => {
+  // Populate a scrollable run of saved pages, even when this test runs alone.
+  for (let i = 0; i < 24; i++) canvi(['new', 'doc', '--title', 'Scroll fixture ' + i])
+  const sheet = idOf(canvi(['new', 'sheet', '--title', 'Preview fixture']))
+  canvi(['doc', 'set', sheet, 'rows/r1', '{"pos":1,"a":"Preview row"}'])
   canvi(['publish', file('grab.html', '<title>Grabber</title><input id="i"><script>setInterval(() => i.focus(), 30)</script>')])
   const p = await browser.open(url + '/')
   await p.waitFor(`document.querySelectorAll('.item').length > 20`)
   // Only the items on screen, or about to be, run their pages: one scrolled away from is stopped, one scrolled to is started.
-  const running = `[...document.querySelectorAll('.item')].map(a => +!!a.querySelector('iframe')).join('')`
+  const running = `[...document.querySelectorAll('.item:has(.preview-link)')].map(a => +!!a.querySelector('iframe')).join('')`
   await p.waitFor(`/^1+0+$/.test(${running})`)
   await p.eval(`document.querySelector('.list').scrollTo(0, 1e6)`)
   await p.waitFor(`/^0+1+$/.test(${running})`)
@@ -1161,7 +1176,9 @@ await test('the list: fifty at a time, searched as it is typed in, and each thin
   const total = +(await p.eval(`document.querySelector('.list header .dim').textContent`))
   await p.eval(`document.querySelector('.next').click()`)
   await p.waitFor(`${shown} === ${Math.min(100, total)} && document.querySelector('.next').hidden === ${total <= 100}`)
-  assert.equal(await p.eval(`new Set([...document.querySelectorAll('.item a')].map(a => a.href)).size`), Math.min(100, total))
+  assert.equal(await p.eval(`new Set([...document.querySelectorAll('.item > a')].map(a => a.href)).size`), Math.min(100, total))
+  assert.equal(await p.eval("document.querySelectorAll('.item:first-child a.preview-link').length"), 1)
+  assert.equal(await p.eval("document.querySelectorAll('.item:nth-child(2) iframe, .item:nth-child(2) a.preview-link').length"), 0)
   // "/" goes to the search field; the list follows what is typed, and the typing is never interrupted
   await p.key('/')
   for (const k of 'tamandua') await p.key(k)
@@ -1462,6 +1479,256 @@ await test('tailnet backup: verified copies, retention and restore beside live d
   await p.waitFor(`document.querySelector('dialog[open]')?.textContent.includes('canvi backup')`)
   await p.close()
 })
+
+// ---------------------------------------------------------------- read-only previews
+
+const meta = async id => (await http('GET', '/api/a/' + id)).json()
+const publish = (name, ...args) => idOf(canvi(['publish', file(name + '.html', '<title>' + name + '</title>one'), ...args]))
+const refused = args => canvi(args, { fails: true })
+
+await test('page preview: CLI prints stable, checked links without advancing the edit base', () => {
+  const page = file('preview-cli.html', '<h1>Preview</h1>')
+  const output = canvi(['publish', page])
+  const id = idOf(output), link = url + '/p/' + id
+  assert.ok(output.includes('preview: ' + link + '\n'))
+  assert.equal(canvi(['preview', id]), link + '\n')
+  const t3 = file('preview-browser', '#!/bin/sh\nprintf "%s\\n" "$@" >> "$0.log"\n')
+  chmodSync(t3, 0o700)
+  assert.equal(canvi(['preview', id, '--v', '1', '--t3'], { t3 }), link + '?v=1\n')
+  assert.match(canvi(['preview', id, '--t3'], { t3, user: 'other@test', fails: true }), /Not Found \(HTTP 404\)/)
+  assert.equal(readFileSync(t3 + '.log', 'utf8'), 'browser\nopen\n' + link + '?v=1\n')
+  const created = canvi(['new', 'doc', '--title', 'Field notes'])
+  assert.ok(created.includes('preview: ' + url + '/p/' + idOf(created) + '\n'))
+  const reader = { thread: 'preview-only' }
+  canvi(['get', id], reader)
+  canvi(['publish', page, '--id', id])
+  assert.equal(canvi(['preview', id, '--v', '1'], reader), link + '?v=1\n')
+  assert.equal(canvi(['preview', id], reader), link + '\n')
+  assert.match(canvi(['publish', page, '--id', id], { ...reader, fails: true }), /last saw v1/)
+  for (const args of [[id, '--v', '0'], [id, '--v', '1', '--v', '2'], [id, '--v', '3'], ['../' + id], [id + '?v=1'], [id, '--t3=false'], [id, '--v'], [id, '--unknown']])
+    assert.doesNotMatch(refused(['preview', ...args]), /^https?:/m)
+  assert.match(canvi(['preview', id], { user: 'other@test', fails: true }), /404/)
+})
+
+await test('page preview: a pinned download uses the files that belonged to that version', async () => {
+  const id = idOf(canvi(['publish', file('old.html', '<h1>First</h1>'), '--file', 'old.txt=' + file('old.txt', 'before')]))
+  canvi(['publish', file('next.html', '<h1>Second</h1>'), '--id', id, '--rm', 'old.txt', '--file', 'new.txt=' + file('new.txt', 'after')])
+  const dir = join(tmp, 'first-version')
+  assert.equal(canvi(['get', id, '--v', '1', '--dir', dir]), 'pulled 2 files of v1 into ' + dir + '\n')
+  assert.deepEqual(readdirSync(dir).sort(), ['index.html', 'old.txt'])
+  assert.equal(readFileSync(join(dir, 'old.txt'), 'utf8'), 'before')
+  assert.equal(readFileSync(join(dir, 'index.html'), 'utf8'), '<h1>First</h1>')
+  for (const suffix of ['', '/f/index.html', '/view', '/site.zip']) {
+    const path = '/api/a/' + id + suffix
+    for (const pin of ['0', '1&v=2', '%zz', 'nope']) assert.equal((await http('GET', path + '?v=' + pin)).status, 400)
+    assert.equal((await http('GET', path + '?v=3')).status, 404)
+  }
+  for (const args of [['--v', '0'], ['--v', '1', '--v', '2'], ['--v', 'x'], ['--v', '3']])
+    assert.doesNotMatch(refused(['get', id, ...args]), /^file:/m)
+  // A historical read must not roll back the publisher's next edit base.
+  assert.match(canvi(['publish', file('last.html', '<h1>Final</h1>'), '--id', id]), /version: 3/)
+})
+
+await test('page preview: standalone page checks access and each selected file revision', async () => {
+  const title = 'Numbers & "quotes" <b>v1</b>'
+  const first = file('preview-first.html', '<h1>First</h1><script src="app.js"></script><p style="height:1400px">Scroll</p>')
+  const script = file('preview-script.js', 'document.querySelector("h1").textContent+=" draft"')
+  const id = idOf(canvi(['publish', first, '--title', title, '--file', 'app.js=' + script, '--caps', 'user,artifact,db']))
+  canvi(['doc', 'set', id, 'notes/one', '{"text":"shared"}'])
+  const guest = { headers: { 'X-Dev-User': 'guest@test' } }, path = '/p/' + id
+  const denied = await http('GET', path, guest)
+  assert.equal(denied.status, 404)
+  assert.doesNotMatch(await denied.text(), /Numbers|\/c\//)
+  canvi(['share', id, '--grant', 'guest@test=view'])
+  const r = await http('GET', path, guest)
+  assert.equal(r.status, 200)
+  assert.equal(r.headers.get('cache-control'), 'no-store')
+  assert.equal(r.headers.get('etag'), null)
+  assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  for (const v of ['0', '2', '1&v=1', 'x', '%zz']) {
+    const bad = await http('GET', path + '?v=' + v)
+    assert.equal(bad.status, v === '2' ? 404 : 400)
+    assert.match(bad.headers.get('content-type'), /^text\/plain/)
+  }
+  const p = await browser.open(url + path)
+  try {
+    await p.waitForFrame("document.querySelector('h1')?.textContent === 'First draft'")
+    assert.equal(await p.eval("document.querySelector('iframe').title"), title)
+    assert.equal(await p.eval("document.querySelector('iframe').sandbox.value"), 'allow-scripts allow-forms')
+    assert.equal(await p.eval("document.querySelector('a[href^=\"/a/\"]').pathname"), '/a/' + id)
+    assert.equal(await p.eval("performance.getEntriesByType('resource').filter(e=>/\\/api\\/|\\/(shell|viewer)\\.js|\\.webp/.test(e.name)).length"), 0)
+    await p.resize(320, 620)
+    await p.waitFor("document.querySelector('iframe').clientWidth===320")
+    assert.ok(await p.eval("document.documentElement.scrollWidth===320 && document.querySelector('iframe').clientHeight>540"))
+    // The frame can still have the previous viewport after its parent resizes.
+    await p.waitForFrame('innerWidth === 320 && document.documentElement.scrollHeight >= innerHeight + 350')
+    assert.equal(await p.frame('scrollTo(0, 350); scrollY'), 350)
+    assert.equal(await p.frame(`(() => {
+      const form=document.createElement('form')
+      document.body.append(form)
+      let submitted = false
+      form.onsubmit = e => { e.preventDefault(); submitted = true }
+      form.requestSubmit()
+      return submitted
+    })()`), true)
+    const src = await p.eval("new URL(document.querySelector('iframe').src).pathname")
+    const v2 = file('preview-next.html', '<h1>Second</h1>')
+    canvi(['publish', v2, '--id', id, '--rm', 'app.js'])
+    assert.deepEqual(await p.frame(`(async () => {
+      const [user, art, db] = await Promise.all(['user','artifact','db'].map(n=>canvi.use(n)))
+      const u=await user.me(), info=await art.info(), note=db.doc('notes/one')
+      const denied = fn => fn().then(()=>'wrote', err=>err.code)
+      return [u.role,u.isOwner,u.canEdit,info.role,info.version,await art.read('app.js'),(await note.get()).data().text,
+        await denied(()=>art.rename('No')),await denied(()=>art.write({'index.html':'x'})),
+        await denied(()=>note.set({text:'x'})),await denied(()=>note.update({text:'x'})),await denied(()=>note.delete())]
+    })()`), ['view',false,false,'view',1,readFileSync(script,'utf8'),'shared',...Array(5).fill('not_writer')])
+    assert.equal((await meta(id)).head, 2)
+    assert.equal((await http('GET', src, guest)).status, 200)
+    canvi(['share', id, '--revoke', 'guest@test'])
+    for (const target of [path, path + '?v=1', src]) assert.equal((await http('GET', target, guest)).status, 404)
+    await p.send('Page.reload')
+    await p.waitForFrame("document.querySelector('h1')?.textContent==='Second'")
+    const old = await browser.open(url + path + '?v=1')
+    try { await old.waitForFrame("document.querySelector('h1')?.textContent==='First draft'") }
+    finally { await old.close() }
+  } finally { await p.close() }
+})
+
+await test('page preview: a document remains read-only for its owner and the full viewer still edits', async () => {
+  const id = idOf(canvi(['new', 'doc', '--title', 'Preview notebook']))
+  const part = file('preview-doc/project/doc.html', '<h1>On the page</h1><p>Notes</p>')
+  canvi(['publish', dirname(dirname(part)), '--id', id])
+  const p = await browser.open(url + '/p/' + id)
+  try {
+    await p.waitForFrame("document.querySelector('#doc h1')?.textContent==='On the page'")
+    assert.equal(await p.frame("document.querySelector('#doc').isContentEditable"), false)
+    await p.eval("document.querySelector('a[href^=\"/a/\"]').click()")
+    await p.waitFor("location.pathname==='/a/" + id + "' && !!document.querySelector('.title')")
+    await p.waitForFrame("document.querySelector('#doc')?.isContentEditable && document.querySelector('#doc h1')?.textContent==='On the page'")
+    await p.frame("document.querySelector('#doc h1').textContent='Live notes'; document.querySelector('#doc').dispatchEvent(new Event('input'))")
+    await p.waitForFrame("document.querySelector('#status').textContent.startsWith('Saved · v3')")
+    await p.waitFor("document.querySelector('select[title=Versions] option')?.value==='3'")
+    const link = "document.querySelector('.transport a[href^=\"/p/\"]').href"
+    assert.equal(await p.eval(link), url + '/p/' + id)
+    await p.eval("Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>{window.copied=text}}})")
+    const copy = "[...document.querySelectorAll('.transport button')].find(b=>b.textContent==='Copy preview link').click()"
+    await p.eval(copy)
+    assert.equal(await p.eval('window.copied'), url + '/p/' + id)
+    await p.eval("const versions = document.querySelector('select[title=Versions]'); versions.value='2'; versions.dispatchEvent(new Event('change'))")
+    await p.waitForFrame("document.querySelector('#doc h1')?.textContent==='On the page'")
+    await p.waitFor(link + "==='" + url + '/p/' + id + "?v=2'")
+    await p.eval(copy)
+    assert.equal(await p.eval('window.copied'), url + '/p/' + id + '?v=2')
+  } finally { await p.close() }
+})
+
+await test('page load: sidebar failure keeps the editor and retry refreshes Move', async () => {
+  const id = idOf(canvi(['new', 'doc', '--title', 'Keep my draft']))
+  const p = await browser.open(url + '/?q=' + id)
+  try {
+    await p.waitFor("document.querySelector('.item a[href=\"/a/" + id + "\"]')")
+    await p.eval(`(() => {
+      const real=window.fetch
+      window.fetch=(path,init)=>{
+        if (path!=='/api/a?gallery=1&limit=0') return real(path,init)
+        window.fetch=real
+        return new Promise((resolve,reject)=>window.failSide=()=>reject(Error('offline')))
+      }
+      document.querySelector('.item > a').click()
+    })()`)
+    await p.waitFor("!!window.failSide && !!document.querySelector('.tools .filing')")
+    await p.waitForFrame("document.querySelector('#doc')?.isContentEditable")
+    await p.frame("document.querySelector('#doc').textContent='Unsent draft'")
+    await p.eval("window.failSide()")
+    await p.waitFor("!!document.querySelector('[role=alert]')")
+    assert.ok(await p.eval("!!document.querySelector('.side [role=alert]') && !!document.querySelector('.frame')"))
+    assert.equal(await p.frame("document.querySelector('#doc').textContent"), 'Unsent draft')
+    publish('Retry destination', '--folder', 'Newly arrived')
+    await p.eval("document.querySelector('.side button.retry').click()")
+    await p.waitFor("[...document.querySelectorAll('.tools .filing button')].some(el=>el.textContent==='Newly arrived')")
+    assert.equal(await p.frame("document.querySelector('#doc').textContent"), 'Unsent draft')
+    assert.ok(await p.eval("!!document.querySelector('.side .me') && !document.querySelector('.side [role=alert]')"))
+    assert.ok(!p.logs.some(x=>x.includes('EXCEPTION')))
+  } finally { await p.close() }
+})
+
+await test('page load: missing history and comments can retry without replacing the page', async () => {
+  const id = publish('Working locally')
+  canvi(['comment', 'add', id, 'Saved comment'])
+  const p = await browser.open(url + '/?q=' + id)
+  try {
+    await p.waitFor("document.querySelector('.item > a')")
+    await p.eval(`(() => {
+      const fetchReal=window.fetch, fail=new Set(['/api/a/${id}/v','/api/a/${id}/d/_comments/','/api/machines'])
+      window.fetch=(path,init)=>fail.delete(path) ? Promise.reject(Error('offline')) : fetchReal(path,init)
+      document.querySelector('.item > a').click()
+    })()`)
+    const button = text => `[...document.querySelectorAll('.tools button')].find(b=>b.textContent.trim()==='${text}')`
+    await p.waitFor(button('Retry history') + ' && ' + button('Retry comments'))
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    await p.frame("window.stillHere = 'same frame'")
+    await p.eval(button('Retry history') + '.click()')
+    await p.waitFor("document.querySelector('select[title=Versions]')?.value==='1'")
+    await p.eval(button('Retry comments') + '.click()')
+    await p.waitFor(button('Comments 1'))
+    await p.eval(button('Chat') + '.click()')
+    await p.waitFor("document.querySelector('.rail [role=alert]')?.textContent==='Could not load chat.'")
+    await p.eval("[...document.querySelectorAll('.rail button')].find(b=>b.textContent==='Try again').click()")
+    await p.waitFor("!!document.querySelector('.rail .agent-composer')")
+    assert.equal(await p.frame('window.stillHere'), 'same frame')
+    assert.ok(!p.logs.some(x=>x.includes('EXCEPTION')))
+  } finally { await p.close() }
+})
+
+await test('page load: direct viewer skips the cover, duplicate metadata and closed chat', async () => {
+  const id = publish('Quick report')
+  const p = await browser.open(url + '/a/' + id)
+  try {
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    await p.waitFor("document.querySelector('.title')?.value==='Quick report' && document.querySelector('.me')")
+    const resources = "performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname)"
+    await p.waitFor(resources + ".some(p=>p.endsWith('/d/_comments/'))")
+    const paths = await p.eval(resources)
+    assert.deepEqual(paths.filter(s=>s==='/api/a/'+id || s==='/api/a/'+id+'/view'), ['/api/a/'+id+'/view'])
+    assert.ok(!paths.some(s=>s==='/api/me' || s.endsWith('.webp') || s.endsWith('/chat/') || s==='/api/machines'))
+    assert.equal(await p.eval("document.querySelector('.transport a[href^=\"/p/\"]').href"), url+'/p/'+id)
+    await p.eval("[...document.querySelectorAll('.tools button')].find(b=>b.textContent.startsWith('Chat')).click()")
+    await p.waitFor(resources + ".includes('/api/machines') && " + resources + ".includes('/api/a/" + id + "/chat/')")
+  } finally { await p.close() }
+})
+
+await test('page load: the first gallery cards and sidebar share one request', async () => {
+  const id = publish('Cold gallery', '--folder', 'Cold start')
+  const p = await browser.open(url + '/?folder=Cold+start')
+  try {
+    await p.waitFor("document.querySelector('.item iframe.in') && document.querySelector('.side .me')")
+    await p.waitForFrame("document.body?.textContent.includes('one')")
+    const paths = await p.eval("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)")
+    assert.deepEqual(paths.filter(path => path.startsWith('/api/')), ['/api/a'])
+    assert.equal(await p.eval("document.querySelector('.item .preview-link').pathname"), '/p/' + id)
+    assert.equal(await p.eval("document.querySelector('.item > a').pathname"), '/a/' + id)
+  } finally { await p.close() }
+})
+
+await test('page preview: gallery distinguishes individual access without exposing grants', async () => {
+  const id = publish('Sharing status')
+  const cards = async user => {
+    const res = await http('GET', '/api/a?gallery=1&limit=5&q=' + id, { headers: user ? { 'X-Dev-User': user } : {} })
+    return (await res.json()).items.filter(item => item.id === id)
+  }
+  assert.ok(!(await cards())[0].shared)
+  canvi(['share', id, '--grant', 'friend@test=view', '--grant', 'helper@test=comment'])
+  const [own] = await cards()
+  assert.equal(own.shared, true)
+  assert.doesNotMatch(JSON.stringify(own), /friend@test|helper@test|grants/)
+  const [guest] = await cards('friend@test')
+  assert.equal(guest.shared, undefined)
+  assert.doesNotMatch(JSON.stringify(guest), /helper@test|grants/)
+  canvi(['share', id, '--revoke', 'friend@test', '--revoke', 'helper@test'])
+  assert.deepEqual(await cards('friend@test'), [])
+  assert.ok(!(await cards())[0].shared)
+})
+
 
 if (failed && cp) console.log('editor status: ' + (await status().catch(() => '?')) + '\nconsole:\n' + cp.logs.join('\n'))
 browser.close()

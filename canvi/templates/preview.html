@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · Canvi preview</title>
+<link rel="icon" href="data:,">
+<link rel="modulepreload" href="/_/bridge.js">
+<script type="module" src="/_/preview.js"></script>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #161616; color: #eceae6; font: 13px/1.4 system-ui, sans-serif }
+header, aside { display: flex; align-items: center; gap: 12px; padding: 0 14px; min-height: 40px; border-bottom: 1px solid #353432 }
+strong, aside a { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+span { color: #aaa7a1; font-size: 12px; white-space: nowrap }
+a, button { color: inherit; font: inherit; text-decoration: none; white-space: nowrap }
+a:hover, button:hover { text-decoration: underline; text-underline-offset: 3px }
+button { border: none; background: none; cursor: pointer }
+aside[hidden] { display: none }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: white }
+</style>
+</head>
+<body>
+<header>
+  <strong>{{.Title}}</strong>
+  <span>Read only · v{{.Version}}</span>
+  <a href="/a/{{.ID}}">Open in Canvi <span aria-hidden="true">↗</span></a>
+</header>
+<aside hidden><a target="_blank" rel="noopener noreferrer"></a><button>Dismiss</button></aside>
+<iframe title="{{.Title}}" sandbox="allow-scripts allow-forms" data-id="{{.ID}}" data-login="{{.Login}}" data-view="{{.Data}}"></iframe>
+</body>
+</html>

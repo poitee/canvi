@@ -1,10 +1,11 @@
 package main
 
-// The HTTP server. One origin serves three things:
+// The HTTP server. One origin serves four things:
 //
 //	/api/...        the primitives, for the shell, the CLI and any agent
 //	/c/<token>/...  artifact files, always sandboxed into an opaque origin
 //	/, /a/<id>      the shell (static)
+//	/p/<id>         read-only preview in an in-app browser
 //
 // Identity comes from Tailscale Serve's headers, so the server only ever
 // listens on loopback. Artifact code never gets the viewer's authority: it runs
@@ -24,6 +25,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"reflect"
@@ -34,7 +36,7 @@ import (
 	"unicode"
 )
 
-//go:embed web types skills
+//go:embed web types skills templates
 var assets embed.FS
 
 // build names this build by what it holds. A browser uses it to tell that the
@@ -121,6 +123,7 @@ func ok(w http.ResponseWriter, v any) {
 // answer 404, the same as ones that do not exist.
 func (sv *Server) api(min int, h func(http.ResponseWriter, *http.Request, *ctx)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		c := &ctx{login: sv.who(r)}
 		if c.login == "" {
 			fail(w, 401, "no tailnet identity on this request")
@@ -142,7 +145,6 @@ func (sv *Server) api(min int, h func(http.ResponseWriter, *http.Request, *ctx))
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute)) // a body may be large, not endless
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		// Where an agent published from. It becomes an argument to a command on
 		// that machine, so it is a plain name or nothing.
 		json.Unmarshal([]byte(r.Header.Get("X-Canvi-Actor")), &c.actor)
@@ -197,14 +199,14 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/a/{id}/d/{path...}", sv.api(1, sv.docPut))
 	mux.HandleFunc("GET /api/events", sv.api(0, sv.events))
 	mux.HandleFunc("GET /c/{token}/{path...}", sv.content)
+	mux.HandleFunc("GET /p/{id}", sv.preview)
 
 	web, _ := fs.Sub(assets, "web")
-	static := http.FileServerFS(web)
 	shell := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		http.ServeFileFS(w, r, web, "index.html")
 	}
-	mux.Handle("GET /_/", http.StripPrefix("/_/", static))
+	mux.Handle("GET /_/", webFiles(web))
 	mux.HandleFunc("GET /_/{$}", http.NotFound) // the shell is served only with its policy, at / and /a/ID
 	mux.HandleFunc("GET /a/{id}", shell)
 	mux.HandleFunc("GET /{$}", shell)
@@ -219,7 +221,7 @@ func (sv *Server) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Canvi-Build", build)
-		if p := r.URL.Path; !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/c/") { // the shell's own files: kept by the browser, asked after every time
+		if p := r.URL.Path; p == "/" || strings.HasPrefix(p, "/a/") || strings.HasPrefix(p, "/_/") { // the shell's own files: kept by the browser, asked after every time
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("ETag", `"`+build+`"`)
 		}
@@ -244,9 +246,9 @@ type view struct {
 	Found string          `json:"found,omitempty"` // in a search: where in its text the words were
 }
 
-// show is an artifact as one person may see it. Who else it is shared with is
+// describe is an artifact as one person may see it. Who else it is shared with is
 // the owner's business, and where its agent runs is its editors'.
-func (sv *Server) show(m *Meta, login string, files bool) view {
+func (sv *Server) describe(m *Meta, login string) view {
 	c, r := *m, role(m, login)
 	if r < 5 {
 		c.Grants = nil
@@ -260,6 +262,11 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 			v.Role = name
 		}
 	}
+	return v
+}
+
+func (sv *Server) show(m *Meta, login string, files bool) view {
+	v := sv.describe(m, login)
 	if m.Head > 0 {
 		f, caps, _ := sv.st.Files(m.ID, m.Head)
 		if v.Caps = caps; files {
@@ -267,6 +274,23 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 		}
 	}
 	return v
+}
+
+// Cards omit files, grants and subscriptions. Only the first batch in grid
+// mode also carries the information needed to start a read-only frame.
+type galleryCard struct {
+	Preview  *previewFrame `json:"preview,omitempty"`
+	Shared   bool          `json:"shared,omitempty"` // owner-only indication, never the grant list
+	ID       string        `json:"id"`
+	Head     int           `json:"head,omitempty"`
+	Title    string        `json:"title"`
+	Owner    string        `json:"owner"`
+	Type     string        `json:"type,omitempty"`
+	Folder   string        `json:"folder,omitempty"`
+	Access   string        `json:"access"`
+	Updated  time.Time     `json:"updated"`
+	Archived bool          `json:"archived,omitempty"`
+	Found    string        `json:"found,omitempty"`
 }
 
 // list answers with what a person may see, newest first, narrowed by q (words
@@ -278,6 +302,8 @@ func (sv *Server) list(w http.ResponseWriter, r *http.Request, c *ctx) {
 	q := r.URL.Query()
 	words, paged := strings.Fields(strings.ToLower(q.Get("q"))), q.Has("limit")
 	kinds, folders, archived := map[string]int{"page": 0}, map[string]int{}, 0
+	gallery := paged && q.Get("gallery") == "1"
+	recent := []map[string]string{}
 	var named, said []*Meta // the words are in its name, or only in what it says
 	found := map[string]string{}
 each:
@@ -295,12 +321,19 @@ each:
 		case m.Archived:
 			archived++
 		default:
+			if gallery && len(recent) < 8 {
+				recent = append(recent, map[string]string{"id": m.ID, "title": m.Title})
+			}
 			if kinds[k]++; m.Folder != "" {
 				folders[m.Folder]++
 			}
 		}
 		if (q.Has("type") && k != q.Get("type")) || (!q.Has("type") && paged && k == "type") || (q.Has("folder") && m.Folder != q.Get("folder")) ||
 			(m.Archived != (q.Get("archived") == "1") && (len(words) == 0 || q.Has("archived"))) {
+			continue
+		}
+		if len(words) == 0 {
+			named = append(named, m)
 			continue
 		}
 		name := strings.ToLower(m.Title + "\n" + m.Folder + "\n" + m.ID)
@@ -334,17 +367,32 @@ each:
 		hits = hits[min(max(offset, 0), total):]
 		hits = hits[:min(max(limit, 0), len(hits))]
 	}
-	items := []view{}
-	for _, m := range hits {
-		v := sv.show(m, c.login, false)
-		v.Found = found[m.ID]
-		items = append(items, v)
+	result := map[string]any{"total": total, "kinds": kinds, "folders": folders, "archived": archived}
+	if gallery {
+		cards := make([]galleryCard, 0, len(hits))
+		for i, m := range hits {
+			card := galleryCard{ID: m.ID, Head: m.Head, Title: m.Title, Owner: m.Owner, Type: m.Type, Folder: m.Folder,
+				Access: m.Access, Shared: m.Owner == c.login && len(m.Grants) > 0, Updated: m.Updated, Archived: m.Archived, Found: found[m.ID]}
+			if i < 4 && q.Get("previews") == "1" {
+				card.Preview = sv.previewFrame(m.ID, m.Head)
+			}
+			cards = append(cards, card)
+		}
+		result["items"], result["recent"], result["login"] = cards, recent, c.login
+	} else {
+		items := make([]view, 0, len(hits))
+		for _, m := range hits {
+			v := sv.show(m, c.login, false)
+			v.Found = found[m.ID]
+			items = append(items, v)
+		}
+		if !paged {
+			ok(w, items)
+			return
+		}
+		result["items"] = items
 	}
-	if !paged {
-		ok(w, items)
-		return
-	}
-	ok(w, map[string]any{"items": items, "total": total, "kinds": kinds, "folders": folders, "archived": archived})
+	ok(w, result)
 }
 
 // folderName is a folder as it is kept: one line, of a length that fits a sidebar.
@@ -354,7 +402,18 @@ func folderName(s string) (string, bool) {
 }
 
 func (sv *Server) get(w http.ResponseWriter, r *http.Request, c *ctx) {
-	ok(w, sv.show(c.m, c.login, true))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	m := *c.m
+	m.Head = n
+	out := sv.show(&m, c.login, true)
+	if n > 0 && out.Files == nil {
+		fail(w, 404, "version unavailable")
+		return
+	}
+	ok(w, out)
 }
 
 // create makes an empty artifact, or one layered on a type. For a type it
@@ -400,6 +459,7 @@ func (sv *Server) create(w http.ResponseWriter, r *http.Request, c *ctx) {
 			return
 		}
 		m, _ = sv.st.Meta(m.ID)
+		out["preview"] = sv.url + "/p/" + m.ID
 	}
 	out["artifact"] = sv.show(m, c.login, false)
 	ok(w, out)
@@ -561,7 +621,11 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 		failErr(w, err)
 		return
 	}
-	ok(w, map[string]any{"version": v, "url": sv.url + "/a/" + c.m.ID})
+	out := map[string]any{"version": v, "url": sv.url + "/a/" + c.m.ID}
+	if _, page := v.Files["index.html"]; page || v.Base != "" {
+		out["preview"] = sv.url + "/p/" + c.m.ID
+	}
+	ok(w, out)
 }
 
 // jsonFiles reads the commit body, the same from the command line, a browser
@@ -601,17 +665,47 @@ func (sv *Server) jsonFiles(body io.Reader, cm *Commit) error {
 	return nil
 }
 
-func (sv *Server) pick(c *ctx, r *http.Request) int {
-	if n, err := strconv.Atoi(r.URL.Query().Get("v")); err == nil && n > 0 && n <= c.m.Head {
-		return n
+// An explicit version is a pin. Never substitute the latest for an
+// unavailable historical file, manifest, preview or export.
+func requestedVersion(r *http.Request, head int) (int, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, errInvalid
 	}
-	return c.m.Head
+	if !q.Has("v") {
+		return head, nil
+	}
+	n, err := strconv.Atoi(q.Get("v"))
+	if err != nil || n < 1 || len(q["v"]) != 1 {
+		return 0, errInvalid
+	}
+	if n > head {
+		return 0, errNotFound
+	}
+	return n, nil
+}
+
+func (sv *Server) pick(w http.ResponseWriter, c *ctx, r *http.Request) (int, bool) {
+	n, err := requestedVersion(r, c.m.Head)
+	if err == errInvalid {
+		fail(w, 400, "choose a single positive version")
+		return 0, false
+	}
+	if err != nil {
+		fail(w, 404, "version unavailable")
+		return 0, false
+	}
+	return n, true
 }
 
 // file returns raw bytes for tools. It is never rendered: served from the
 // API origin as HTML it would run with the viewer's authority.
 func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
-	files, _, err := sv.st.Files(c.m.ID, sv.pick(c, r))
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
+	}
+	files, _, err := sv.st.Files(c.m.ID, n)
 	f, has := files[r.PathValue("path")]
 	if err != nil || !has {
 		fail(w, 404, "not found")
@@ -620,17 +714,40 @@ func (sv *Server) file(w http.ResponseWriter, r *http.Request, c *ctx) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	b, _ := os.ReadFile(sv.st.BlobPath(f.Hash))
+	b, err := os.ReadFile(sv.st.BlobPath(f.Hash))
+	if err != nil || int64(len(b)) != f.Size {
+		fail(w, 500, "file unavailable")
+		return
+	}
 	w.Write(b)
 }
 
 func (sv *Server) view(w http.ResponseWriter, r *http.Request, c *ctx) {
-	n, pin := sv.pick(c, r), 0
-	if n != c.m.Head {
-		pin = n // an old version is pinned; the latest follows the head
+	n, valid := sv.pick(w, c, r)
+	if !valid {
+		return
 	}
-	_, caps, _ := sv.st.Files(c.m.ID, n)
-	ok(w, map[string]any{"v": n, "head": c.m.Head, "caps": caps, "src": "/c/" + sv.st.Sign(c.m.ID, pin, 24*time.Hour) + "/index.html"})
+	pin := 0
+	if r.URL.Query().Has("v") {
+		pin = n // only an unversioned preview follows the head
+	}
+	_, caps, err := sv.st.Files(c.m.ID, n)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	out := map[string]any{"v": n, "head": c.m.Head, "caps": caps, "src": sv.frameURL(c.m.ID, pin)}
+	// On first open the viewer needs the role and title too. Gallery cards
+	// and version switches can keep using the smaller response.
+	if r.URL.Query().Get("open") == "1" {
+		out["artifact"] = sv.describe(c.m, c.login)
+		out["login"] = c.login
+	}
+	ok(w, out)
+}
+
+func (sv *Server) frameURL(id string, pin int) string {
+	return "/c/" + sv.st.Sign(id, pin, 24*time.Hour) + "/index.html"
 }
 
 // content serves one version's files under its token. The token says which
@@ -685,15 +802,46 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	h.Set("Content-Type", ct)
+	// Stream media from the authorized file. A seek or a metadata request
+	// should not pull a whole movie into memory.
+	if strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") {
+		file, err := os.Open(sv.st.BlobPath(f.Hash))
+		if err != nil {
+			http.Error(w, "not found", 404)
+			return
+		}
+		defer file.Close()
+		http.ServeContent(w, r, p, time.Time{}, file)
+		return
+	}
 	b, err := os.ReadFile(sv.st.BlobPath(f.Hash))
 	if err != nil {
 		http.Error(w, "not found", 404)
 		return
 	}
-	// A page being navigated to gets its runtime before any of its own script.
-	// A page reading a file with fetch gets the bytes as stored.
+	// A navigation gets the runtime before any page script. A fetch reads
+	// the original file, including when both representations use gzip.
+	var prefix []byte
 	if d := r.Header.Get("Sec-Fetch-Dest"); strings.HasPrefix(ct, "text/html") && (d == "iframe" || d == "document") && !content {
-		w.Write([]byte(`<!doctype html><script src="` + sv.url + `/_/rt.js"></script>`))
+		prefix = []byte(`<!doctype html><script src="` + sv.url + `/_/rt.js"></script>`)
+	}
+	// Reuse compressed bytes only for a verified built-in script. Large
+	// published text is compressed for this response alone.
+	if m.Type != "" && !strings.Contains(p, "/") && path.Ext(p) == ".js" && wantsGzip(w, r) {
+		if data := packed().editors[sha256.Sum256(b)].bytes(); data != nil {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(data)))
+			b = data
+		}
+	} else if (m.Type == "" || content) && len(b) >= 4096 && compressible(ct) && wantsGzip(w, r) {
+		if data := compressPage(prefix, b); data != nil {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(data)))
+			prefix, b = nil, data
+		}
+	}
+	if len(prefix) > 0 {
+		w.Write(prefix)
 	}
 	w.Write(b)
 }
