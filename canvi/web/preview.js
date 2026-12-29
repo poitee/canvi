@@ -25,7 +25,7 @@ const bridge = {
     },
     info: async () => {
       const a = await get('/api/a/' + cfg.id)
-      return { id: cfg.id, title: a.title, version: cfg.v, role: 'view', type: a.type || 'page', files: a.files || {} }
+      return { id: cfg.id, title: a.title, version: cfg.v, role: 'view', type: a.type || 'page', files: cfg.files || {} }
     },
     write: refuse, rename: refuse, live: () => {},
   },
@@ -36,7 +36,7 @@ addEventListener('message', async e => {
   const m = e.data
   if (e.source !== frame.contentWindow || !m || m.canvi !== 'call') return
   const reply = r => frame.contentWindow?.postMessage({ canvi: 'reply', id: m.id, ...r }, '*')
-  const fn = bridge[m.cap]?.[m.method]
+  const fn = Object.hasOwn(bridge, m.cap) && Object.hasOwn(bridge[m.cap], m.method) ? bridge[m.cap][m.method] : null
   if (!fn || (m.cap !== 'sys' && !caps.includes(m.cap))) return reply({ error: { code: 'not_declared', message: `this page did not declare ${m.cap}` } })
   if (m.cap === 'db' && !/^[A-Za-z0-9]/.test(String(m.args?.[0]))) return reply({ error: { code: 'read_only_path', message: 'pages cannot touch system collections' } })
   try { reply({ result: await fn(...[].concat(m.args)) }) }

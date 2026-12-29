@@ -30,8 +30,9 @@ func (sv *Server) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	n := m.Head
 	if q.Has("v") {
-		n, err = strconv.Atoi(q.Get("v"))
-		if err != nil || n < 1 || len(q["v"]) != 1 {
+		raw := q.Get("v")
+		n, err = strconv.Atoi(raw)
+		if err != nil || n < 1 || len(q["v"]) != 1 || strconv.Itoa(n) != raw {
 			http.Error(w, "Choose a single positive version.", http.StatusBadRequest)
 			return
 		}
@@ -45,16 +46,16 @@ func (sv *Server) preview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No page at this version.", http.StatusNotFound)
 		return
 	}
-	if caps == nil {
-		caps = []string{}
-	}
-	data, _ := json.Marshal(map[string]any{
-		"id": m.ID, "login": login, "src": "/c/" + sv.st.Sign(m.ID, n, 24*time.Hour) + "/index.html", "v": n, "caps": caps,
-	})
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodHead {
 		return
 	}
+	if caps == nil {
+		caps = []string{}
+	}
+	data, _ := json.Marshal(map[string]any{
+		"id": m.ID, "login": login, "src": "/c/" + sv.st.Sign(m.ID, n, 24*time.Hour) + "/index.html", "v": n, "caps": caps, "files": files,
+	})
 	if err := previewPage.Execute(w, struct {
 		Title, ID, Data string
 		Version         int

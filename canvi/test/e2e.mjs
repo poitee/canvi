@@ -1464,6 +1464,67 @@ await test('tailnet backup: verified copies, retention and restore beside live d
   await p.close()
 })
 
+await test('read-only previews: CLI validation, --t3, gallery/viewer links, pinned versions, and blocked writes', async () => {
+  const probe = `<title>Preview probe</title><p id="out">waiting</p><script>(async () => {
+    const out = document.getElementById('out')
+    const [art, db, user] = await Promise.all(['artifact', 'db', 'user'].map(n => canvi.use(n)))
+    const me = await user.me(), info = await art.info(), note = await art.read('note.txt')
+    let dbWrite = 'ok', artWrite = 'ok', artRename = 'ok', proto = 'ok'
+    try { await db.doc('items/x').set({ a: 1 }) } catch (e) { dbWrite = e.code }
+    try { await art.write({ 'note.txt': 'changed' }) } catch (e) { artWrite = e.code }
+    try { await art.rename('Hijacked') } catch (e) { artRename = e.code }
+    const p = new Promise(resolve => {
+      const onMsg = e => { if (e.data?.canvi === 'reply' && e.data.id === 9999) { removeEventListener('message', onMsg); resolve(e.data.error?.code || 'ok') } }
+      addEventListener('message', onMsg)
+      parent.postMessage({ canvi: 'call', id: 9999, cap: 'sys', method: 'toString', args: [] }, '*')
+    })
+    proto = await p
+    out.textContent = JSON.stringify({ role: me.role, canEdit: me.canEdit, isOwner: me.isOwner, v: info.version, files: Object.keys(info.files).sort(), note, dbWrite, artWrite, artRename, proto })
+  })()</script>`
+  const out1 = canvi(['publish', file('prev1.html', probe), '--file', 'note.txt=' + file('note1.txt', 'v1-note'), '--caps', 'artifact,db,user'])
+  const id = idOf(out1)
+  assert.match(out1, new RegExp(`^preview: ${url}/p/${id}$`, 'm'))
+  // Session B sees v1; session A edits to v2 and adds v2-only.txt.
+  assert.equal(canvi(['get', id, 'note.txt'], { thread: 'thread-prev-b' }), 'v1-note')
+  const out2 = canvi(['publish', file('prev2.html', probe.replace('Preview probe', 'Preview probe v2')), '--id', id, '--file', 'note.txt=' + file('note2.txt', 'v2-note'), '--file', 'v2-only.txt=' + file('v2only.txt', 'extra'), '--caps', 'artifact,db,user'])
+  assert.match(out2, new RegExp(`^preview: ${url}/p/${id}$`, 'm'))
+  // Running `canvi preview` in session B checks the link without advancing session B's seen version.
+  assert.equal(canvi(['preview', id], { thread: 'thread-prev-b' }).trim(), `${url}/p/${id}`)
+  assert.equal(canvi(['preview', id, '--v', '1'], { thread: 'thread-prev-b' }).trim(), `${url}/p/${id}?v=1`)
+  assert.match(canvi(['publish', file('prev-conflict.html', '<title>Stale</title>'), '--id', id], { thread: 'thread-prev-b', fails: true }), /is at v2.*last saw v1/)
+  // CLI validation rejects bad versions, unknown options, and unauthorized artifacts with clear errors.
+  for (const bad of [['preview'], ['preview', id, 'extra'], ['preview', id, '--v', '0'], ['preview', id, '--v', 'abc'], ['preview', id, '--v', '+1'], ['preview', id, '--v', '--t3'], ['preview', id, '--t3=yes'], ['preview', id, '--bogus']])
+    canvi(bad, { fails: true })
+  assert.match(canvi(['preview', id], { user: 'stranger@test', fails: true }), /Not Found \(HTTP 404\)/)
+  // `--t3` invokes `t3 browser open URL`.
+  const t3stub = join(tmp, 't3-preview-stub'), t3log = join(tmp, 't3-preview.log')
+  writeFileSync(t3stub, `#!/bin/sh\necho "$@" >> "${t3log}"\n`, { mode: 0o755 })
+  const t3run = spawnSync(bin, ['preview', id, '--v', '1', '--t3'], { encoding: 'utf8', env: { ...process.env, HOME: join(tmp, 'home-thread-a'), CANVI_URL: url, T3CODE_THREAD_ID: 'thread-a', CANVI_T3: t3stub } })
+  assert.equal(t3run.status, 0, t3run.stderr)
+  assert.equal(t3run.stdout.trim(), `${url}/p/${id}?v=1`)
+  assert.equal(readFileSync(t3log, 'utf8').trim(), `browser open ${url}/p/${id}?v=1`)
+  // In a real browser, /p/ID?v=1 stays pinned to v1 (files, read, frame) and blocks all writes even for the owner.
+  const p = await browser.open(`${url}/p/${id}?v=1`)
+  await p.waitFor(`document.querySelector('header span')?.textContent === 'Read only · v1' && document.querySelector('header a')?.getAttribute('href') === '/a/${id}'`)
+  await p.waitForFrame(`document.getElementById('out')?.textContent.startsWith('{')`)
+  const state = JSON.parse(await p.frame(`document.getElementById('out').textContent`))
+  assert.deepEqual(state, {
+    role: 'view', canEdit: false, isOwner: false, v: 1,
+    files: ['index.html', 'note.txt'], note: 'v1-note',
+    dbWrite: 'not_writer', artWrite: 'not_writer', artRename: 'not_writer', proto: 'not_declared',
+  })
+  await p.close()
+  // Gallery and viewer link to /p/ID (and /p/ID?v=1 when viewing an older version).
+  const g = await browser.open(`${url}/?q=${encodeURIComponent(id)}`)
+  await g.waitFor(`document.querySelector('.item .preview-link')?.getAttribute('href') === '/p/${id}'`)
+  await g.close()
+  const v = await browser.open(`${url}/a/${id}`)
+  await v.waitFor(`document.querySelector('.transport a')?.getAttribute('href') === '/p/${id}'`)
+  await v.eval(`(() => { const s = document.querySelector('.tools select'); s.value = '1'; s.dispatchEvent(new Event('change')) })()`)
+  await v.waitFor(`document.querySelector('.transport a')?.getAttribute('href') === '/p/${id}?v=1'`)
+  await v.close()
+})
+
 if (failed && cp) console.log('editor status: ' + (await status().catch(() => '?')) + '\nconsole:\n' + cp.logs.join('\n'))
 browser.close()
 procs.forEach(p => p.kill())

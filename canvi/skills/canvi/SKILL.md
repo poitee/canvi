@@ -90,7 +90,7 @@ last saw, someone else (a person, or another agent) changed it. Do not force.
 `canvi get ID --dir work`, redo your change on those files, publish again.
 `--force` discards their version; use it only if the person said to.
 
-`canvi get ID`, `canvi log ID`, `canvi restore ID N`.
+`canvi get ID`, `canvi preview ID [--v N] [--t3]`, `canvi log ID`, `canvi restore ID N`.
 
 ## Find it again, and keep it in order
 

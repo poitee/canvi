@@ -220,7 +220,7 @@ func (sv *Server) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Canvi-Build", build)
-		if p := r.URL.Path; !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/c/") { // the shell's own files: kept by the browser, asked after every time
+		if p := r.URL.Path; !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/c/") && !strings.HasPrefix(p, "/p/") { // the shell's own files: kept by the browser, asked after every time
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("ETag", `"`+build+`"`)
 		}
@@ -402,7 +402,14 @@ func (sv *Server) create(w http.ResponseWriter, r *http.Request, c *ctx) {
 		}
 		m, _ = sv.st.Meta(m.ID)
 	}
-	out["artifact"], out["preview"] = sv.show(m, c.login, false), sv.url+"/p/"+m.ID
+	out["artifact"] = sv.show(m, c.login, false)
+	if m.Head > 0 {
+		if files, _, err := sv.st.Files(m.ID, m.Head); err == nil {
+			if _, page := files["index.html"]; page {
+				out["preview"] = sv.url + "/p/" + m.ID
+			}
+		}
+	}
 	ok(w, out)
 }
 
@@ -563,8 +570,10 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 		return
 	}
 	out := map[string]any{"version": v, "url": sv.url + "/a/" + c.m.ID}
-	if _, page := v.Files["index.html"]; page || v.Base != "" {
-		out["preview"] = sv.url + "/p/" + c.m.ID
+	if files, _, err := sv.st.Files(c.m.ID, v.N); err == nil {
+		if _, page := files["index.html"]; page {
+			out["preview"] = sv.url + "/p/" + c.m.ID
+		}
 	}
 	ok(w, out)
 }

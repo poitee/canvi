@@ -126,7 +126,11 @@ func (c *client) do(method, path string, body io.Reader, out any, hdr ...string)
 		return errors.New("the server's answer is larger than anything Canvi sends")
 	}
 	if res.StatusCode >= 400 {
-		e := &apiErr{code: res.StatusCode, body: map[string]any{"error": strings.TrimSpace(string(b))}}
+		msg := strings.TrimSpace(string(b))
+		if msg == "" {
+			msg = http.StatusText(res.StatusCode)
+		}
+		e := &apiErr{code: res.StatusCode, body: map[string]any{"error": msg}}
 		json.Unmarshal(b, &e.body)
 		return e
 	}
@@ -233,7 +237,7 @@ func main() {
 		}
 		fmt.Printf("\n%s", out.Instructions)
 	case "preview":
-		if len(pos) != 1 || !segRe.MatchString(pos[0]) || len(pos) > 1 {
+		if len(pos) != 1 || !segRe.MatchString(pos[0]) {
 			die("usage: canvi preview ID [--v N] [--t3]")
 		}
 		for k := range fl {
@@ -242,8 +246,14 @@ func main() {
 			}
 		}
 		v := first(fl, "v")
-		if len(fl["v"]) > 1 || (fl["v"] != nil && v == "") || len(fl["t3"]) > 1 || first(fl, "t3") != "" {
+		if len(fl["v"]) > 1 || len(fl["t3"]) > 1 || first(fl, "t3") != "" {
 			die("usage: canvi preview ID [--v N] [--t3]")
+		}
+		if fl["v"] != nil {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || strconv.Itoa(n) != v {
+				die("usage: canvi preview ID [--v N] [--t3]")
+			}
 		}
 		c := newClient()
 		path := "/p/" + url.PathEscape(pos[0])

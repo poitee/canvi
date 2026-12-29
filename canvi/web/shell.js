@@ -501,7 +501,7 @@ async function viewer(id) {
         $('div', { className: 'sheet menu' },
           $('button', { textContent: 'Tailnet backup', onclick: backups }),
           (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }),
-          $('a', { href: preview, textContent: 'Open preview' }))),
+          a.head > 0 && $('a', { href: preview, textContent: 'Open preview' }))),
         $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
       $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
