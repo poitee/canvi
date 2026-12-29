@@ -320,6 +320,7 @@ function gallery() {
         $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0], !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
         a.role === 'owner' && filing(a, filed)),
       a.found && $('span', { className: 'found', textContent: a.found }))
+    if (a.head > 0) el.querySelector('.dim').after($('a', { className: 'preview-link', href: '/p/' + a.id, textContent: 'Preview', title: 'Open a read-only preview' }))
     return el
   }
   const tally = () => {
@@ -480,7 +481,7 @@ async function viewer(id) {
     if (!view) return // an event can arrive before the first load has finished
     const old = view.v !== a.head
     document.title = a.title + ' · Canvi'
-    const last = versions[0]?.actor?.host
+    const last = versions[0]?.actor?.host, preview = '/p/' + id + (old ? '?v=' + view.v : '')
     if (document.activeElement !== title) Object.assign(title, { value: a.title, size: Math.max(4, a.title.length), readOnly: !canEdit() })
     fill(tools,
       $('select', { title: 'Versions', onchange: e => load(+e.target.value === a.head ? 0 : +e.target.value) },
@@ -499,7 +500,8 @@ async function viewer(id) {
       $('details', { className: 'pop transport' }, $('summary', { textContent: 'Export' }),
         $('div', { className: 'sheet menu' },
           $('button', { textContent: 'Tailnet backup', onclick: backups }),
-          (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }))),
+          (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }),
+          $('a', { href: preview, textContent: 'Open preview' }))),
         $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
       $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))

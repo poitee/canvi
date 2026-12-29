@@ -29,6 +29,7 @@ const usage = `canvi: publish pages to the tailnet canvas, and work with them
           [--file dest=src]... [--copy dest=ID[@N]:path]... [--rm path]... [--replace] [--force]
   edit <id> <path> --old TEXT --new TEXT [--all]     change text in one file
   new <type> --title T [--folder F]                 create from a type (see: canvi ls --types)
+  preview <id> [--v N] [--t3]                      print a checked read-only link
   get <id> [path] [--v N] [--dir DIR]               show, print one file, or pull all files
   ls [--q WORDS] [--folder F] [--archived] [--types]   list, or find by name and by what a page says
   mv <id> <folder>      archive <id> [--undo]       file in a folder ("" for none), or put away
@@ -141,7 +142,7 @@ func (c *client) do(method, path string, body io.Reader, out any, hdr ...string)
 
 // parse splits arguments into positionals and --flags. Flags may repeat.
 func parse(args []string) ([]string, map[string][]string) {
-	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true, "archived": true, "undo": true}
+	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true, "archived": true, "undo": true, "t3": true}
 	var pos []string
 	fl := map[string][]string{}
 	for i := 0; i < len(args); i++ {
@@ -221,11 +222,45 @@ func main() {
 		var out struct {
 			Artifact     view
 			Instructions string
+			Preview      string
 		}
 		body, _ := json.Marshal(map[string]string{"title": first(fl, "title"), "type": arg(0), "folder": first(fl, "folder")})
 		must(0, c.do("POST", "/api/a", bytes.NewReader(body), &out))
 		c.seen(out.Artifact.ID, out.Artifact.Head)
-		fmt.Printf("id: %s\nversion: %d\nurl: %s\n\n%s", out.Artifact.ID, out.Artifact.Head, out.Artifact.URL, out.Instructions)
+		fmt.Printf("id: %s\nversion: %d\nurl: %s\n", out.Artifact.ID, out.Artifact.Head, out.Artifact.URL)
+		if out.Preview != "" {
+			fmt.Printf("preview: %s\n", out.Preview)
+		}
+		fmt.Printf("\n%s", out.Instructions)
+	case "preview":
+		if len(pos) != 1 || !segRe.MatchString(pos[0]) || len(pos) > 1 {
+			die("usage: canvi preview ID [--v N] [--t3]")
+		}
+		for k := range fl {
+			if k != "t3" && k != "v" {
+				die("unknown preview option --%s", k)
+			}
+		}
+		v := first(fl, "v")
+		if len(fl["v"]) > 1 || (fl["v"] != nil && v == "") || len(fl["t3"]) > 1 || first(fl, "t3") != "" {
+			die("usage: canvi preview ID [--v N] [--t3]")
+		}
+		c := newClient()
+		path := "/p/" + url.PathEscape(pos[0])
+		if v != "" {
+			path += "?v=" + url.QueryEscape(v)
+		}
+		must(0, c.do("HEAD", path, nil, nil))
+		fmt.Println(c.url + path)
+		if fl["t3"] != nil {
+			bin := t3bin()
+			if bin == "" {
+				die("t3 command not found. Open the link above in a browser tab")
+			}
+			cmd := exec.Command(bin, "browser", "open", c.url+path)
+			cmd.Stderr = os.Stderr
+			must(0, cmd.Run())
+		}
 	case "get":
 		newClient().get(arg(0), pos[1:], fl)
 	case "ls":
@@ -436,6 +471,7 @@ func (c *client) commit(id string, files map[string][]byte, q url.Values, fl map
 	var out struct {
 		Version Version
 		URL     string
+		Preview string
 	}
 	for i, put := range batches {
 		if i > 0 {
@@ -453,6 +489,9 @@ func (c *client) commit(id string, files map[string][]byte, q url.Values, fl map
 		c.seen(id, out.Version.N)
 	}
 	fmt.Printf("id: %s\nversion: %d\nurl: %s\n", id, out.Version.N, out.URL)
+	if out.Preview != "" {
+		fmt.Printf("preview: %s\n", out.Preview)
+	}
 }
 
 func (c *client) edit(id, path string, fl map[string][]string) {

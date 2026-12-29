@@ -101,6 +101,7 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 | `canvi publish FILE\|DIR [--id ID] [--msg M]` | publish a page, or a new version of one |
 | `canvi edit ID PATH --old A --new B` | change one piece of text in a published file |
 | `canvi new design\|slides\|doc\|sheet\|whiteboard --title T` | make one of the built-in kinds; prints how to fill it |
+| `canvi preview ID [--v N] [--t3]` | print a checked read-only preview link, optionally open it in T3 Code |
 | `canvi get ID [PATH] [--dir D] [--v N]` | read an artifact, one file, or all of it into a folder |
 | `canvi ls`, `canvi log ID`, `canvi restore ID N`, `canvi rm ID --yes` | list, history, bring back a version, delete |
 | `canvi share ID [--access tailnet\|private] [--grant who=role] [--revoke who]` | who may see and do what |

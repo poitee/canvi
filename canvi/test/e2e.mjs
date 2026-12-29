@@ -1161,7 +1161,7 @@ await test('the list: fifty at a time, searched as it is typed in, and each thin
   const total = +(await p.eval(`document.querySelector('.list header .dim').textContent`))
   await p.eval(`document.querySelector('.next').click()`)
   await p.waitFor(`${shown} === ${Math.min(100, total)} && document.querySelector('.next').hidden === ${total <= 100}`)
-  assert.equal(await p.eval(`new Set([...document.querySelectorAll('.item a')].map(a => a.href)).size`), Math.min(100, total))
+  assert.equal(await p.eval(`new Set([...document.querySelectorAll('.item > a')].map(a => a.href)).size`), Math.min(100, total))
   // "/" goes to the search field; the list follows what is typed, and the typing is never interrupted
   await p.key('/')
   for (const k of 'tamandua') await p.key(k)

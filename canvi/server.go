@@ -34,7 +34,7 @@ import (
 	"unicode"
 )
 
-//go:embed web types skills
+//go:embed web types skills templates
 var assets embed.FS
 
 // build names this build by what it holds. A browser uses it to tell that the
@@ -197,6 +197,7 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/a/{id}/d/{path...}", sv.api(1, sv.docPut))
 	mux.HandleFunc("GET /api/events", sv.api(0, sv.events))
 	mux.HandleFunc("GET /c/{token}/{path...}", sv.content)
+	mux.HandleFunc("GET /p/{id}", sv.preview)
 
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServerFS(web)
@@ -401,7 +402,7 @@ func (sv *Server) create(w http.ResponseWriter, r *http.Request, c *ctx) {
 		}
 		m, _ = sv.st.Meta(m.ID)
 	}
-	out["artifact"] = sv.show(m, c.login, false)
+	out["artifact"], out["preview"] = sv.show(m, c.login, false), sv.url+"/p/"+m.ID
 	ok(w, out)
 }
 
@@ -561,7 +562,11 @@ func (sv *Server) commit(w http.ResponseWriter, r *http.Request, c *ctx) {
 		failErr(w, err)
 		return
 	}
-	ok(w, map[string]any{"version": v, "url": sv.url + "/a/" + c.m.ID})
+	out := map[string]any{"version": v, "url": sv.url + "/a/" + c.m.ID}
+	if _, page := v.Files["index.html"]; page || v.Base != "" {
+		out["preview"] = sv.url + "/p/" + c.m.ID
+	}
+	ok(w, out)
 }
 
 // jsonFiles reads the commit body, the same from the command line, a browser
