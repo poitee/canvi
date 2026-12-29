@@ -25,9 +25,28 @@ Write one self-contained HTML file, then:
 canvi publish report.html --msg "First draft"
 ```
 
-It prints `id`, `version` and `url`. Give the person the URL. If your harness
-has a tool that opens a URL beside the conversation (in T3 Code:
-`preview_open`), and the person asked to see it, open it there.
+It prints `id`, `version`, `url` and a read-only `preview` link. Give the
+person the URLs. If your harness has a tool that opens a URL beside the
+conversation (in T3 Code: `preview_open`), and the person asked to see it,
+open it there.
+
+### Show it inline in a reply
+
+When the person asks to show or refresh the page inline, or their
+instructions enable previews for new pages, render one snapshot of the final
+version in the reply. Skip tests, drafts, failed publishes and link-only
+requests. In T3 Code use `html_preview`, then `html_render` on the finished
+file with its returned content height. Title it `Canvi snapshot · vN`.
+
+Read the saved source with `canvi get ID index.html --v N` (for a document,
+`project/doc.html`). Use that exact version even if a newer one exists. Put
+page content into self-contained HTML as inert text: keep values, units and
+filters, but never execute downloaded scripts, call the Canvi API, load
+external assets or include signed URLs. For live data or rendered editors,
+open the authorized `/p/ID?v=N` preview with browser tools and include only
+the visible content requested. Include the live link beside the snapshot.
+A snapshot remains visible after access changes, so use a link alone for
+sensitive pages. If inline rendering is unavailable, return the checked link.
 
 The page:
 

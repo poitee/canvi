@@ -525,6 +525,7 @@ await test('the event log streams and resumes from a cursor', async () => {
 
 await test('the skills ship inside the binary, and install.sh sets a machine up from nothing', () => {
   assert.match(canvi(['skill']), /canvi publish/)
+  assert.match(canvi(['skill']), /html_render/)
   assert.match(canvi(['skill', 'deploy']), /install\.sh server/)
   // A machine with two agent harnesses, and stand-ins for systemd, Tailscale and T3 that write down what they are asked.
   const home = join(tmp, 'machine'), stubs = join(tmp, 'stubs'), read = f => readFileSync(join(home, f), 'utf8')

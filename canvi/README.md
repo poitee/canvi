@@ -116,7 +116,9 @@ in the instructions file the harness reads at the start of each session
 - An agent in a T3 thread runs `canvi publish`. The command reads
   `T3CODE_THREAD_ID` and records (machine, thread, who published) on the
   artifact.
-- The agent opens the URL beside the thread with T3's `preview_open`.
+- On request, the agent opens `/p/ID` beside the thread with T3's
+  `preview_open`, or renders a self-contained snapshot in the reply with
+  `html_preview` and `html_render`.
 - A person comments in the viewer and presses **Send to agent**.
 - `canvi node` on the machine that published sees the event and runs
   `t3 thread send <thread> -`, so the comment is that thread's next turn. It
